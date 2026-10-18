@@ -25,6 +25,8 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
+#include <dirent.h>
+#include <time.h>
 #include <machine/reg.h>
 #include <errno.h>
 #include <netinet/in.h>
@@ -100,26 +102,68 @@ void say(const char *fmt, ...) {
   }
 }
 
+/* A PS5 notification, so a problem shows on screen and not only in agent.log. */
+typedef struct {
+  char unused[45];
+  char message[3075];
+} notify_request_t;
+int sceKernelSendNotificationRequest(int device, notify_request_t *req, size_t size, int blocking);
+
+static void notify(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void notify(const char *fmt, ...) {
+  static notify_request_t req;
+  memset(&req, 0, sizeof req);
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(req.message, sizeof req.message, fmt, ap);
+  va_end(ap);
+  say("notify: %s", req.message);
+  sceKernelSendNotificationRequest(0, &req, sizeof req, 0);
+}
+
 /* The agent loads the PS5 libraries from inside the game's sandbox (/astrobotvr2/... there):
  * the game can't see /data, and giving it the real root let its level loader fail /app0 reads.
  * The sandbox's filesystem holds only about 1.5 MB, so the agent stages one library at a time
  * and deletes it after loading. */
 static const char *const g_libs[] = {"libSceAgcDriver.sprx", "libSceAgc.sprx", "libSceHmd2.sprx",
                                      "libSceVrTracker2.sprx"};
-#define SANDBOX_LIBS "/mnt/sandbox/CUSA12392_000/astrobotvr2"
+/* The game's sandbox is /mnt/sandbox/CUSA12392_NNN, usually _000; the newest one is the
+ * running game's. */
+static char g_sandbox_libs[96] = "/mnt/sandbox/CUSA12392_000/astrobotvr2";
+
+static void find_sandbox(void) {
+  DIR *d = opendir("/mnt/sandbox");
+  struct dirent *e;
+  time_t best = 0;
+  if (!d)
+    return;
+  while ((e = readdir(d)) != NULL) {
+    char path[96];
+    struct stat st;
+    if (strncmp(e->d_name, "CUSA12392_", 10) != 0 || strlen(e->d_name) != 13)
+      continue;
+    snprintf(path, sizeof path, "/mnt/sandbox/%s", e->d_name);
+    if (stat(path, &st) == 0 && st.st_mtime >= best) {
+      best = st.st_mtime;
+      snprintf(g_sandbox_libs, sizeof g_sandbox_libs, "%s/astrobotvr2", path);
+    }
+  }
+  closedir(d);
+}
+#define SANDBOX_LIBS g_sandbox_libs
 
 static void stage_lib(uint64_t i, uint64_t del) {
   if (i >= sizeof g_libs / sizeof g_libs[0])
     return;
   char src[128], dst[128];
   snprintf(src, sizeof src, OUT_DIR "/libs/%s", g_libs[i]);
-  snprintf(dst, sizeof dst, SANDBOX_LIBS "/%s", g_libs[i]);
+  snprintf(dst, sizeof dst, "%s/%s", SANDBOX_LIBS, g_libs[i]);
   if (del) {
     say("stage: delete %s -> %d", dst, unlink(dst) == 0 ? 0 : errno);
     return;
   }
   if (mkdir(SANDBOX_LIBS, 0777) != 0 && errno != EEXIST) {
-    say("stage: mkdir " SANDBOX_LIBS ": errno %d", errno);
+    say("stage: mkdir %s: errno %d", SANDBOX_LIBS, errno);
     return;
   }
   static char buf[256 * 1024];
@@ -640,6 +684,80 @@ static int ctl_quit_requested(void) {
 
 static const uint8_t k_recentre_100[9] = {0x40, 0x0f, 0xb6, 0xc6, 0xff, 0xc0, 0x89, 0x07, 0xc3};
 
+int sceKernelGetAppInfo(int pid, void *info);
+
+/* A value from a param.sfo (string entries only). */
+static int sfo_get(const uint8_t *sfo, size_t size, const char *key, char *out, size_t outsz) {
+  if (size < 20 || memcmp(sfo, "\0PSF", 4) != 0)
+    return -1;
+  uint32_t keys = *(const uint32_t *)(sfo + 8), data = *(const uint32_t *)(sfo + 12);
+  uint32_t n = *(const uint32_t *)(sfo + 16);
+  for (uint32_t i = 0; i < n && 20 + i * 16 + 16 <= size; i++) {
+    const uint8_t *e = sfo + 20 + i * 16;
+    uint32_t koff = keys + *(const uint16_t *)e, len = *(const uint32_t *)(e + 4);
+    uint32_t doff = data + *(const uint32_t *)(e + 12);
+    if (koff >= size || doff + len > size || strncmp((const char *)sfo + koff, key, size - koff))
+      continue;
+    if (len >= outsz)
+      len = outsz - 1;
+    memcpy(out, sfo + doff, len);
+    out[len] = 0;
+    return 0;
+  }
+  return -1;
+}
+
+/* Another Astro Bot Rescue Mission (another region or version) is told about on screen once,
+ * as the payload otherwise just waits. Checked a few seconds after it starts, when its image is
+ * certainly in place. */
+static void check_other_astro(pid_t pid) {
+  static pid_t seen[8];
+  static time_t first[8];
+  static unsigned next;
+  time_t now = time(NULL);
+  unsigned k;
+  for (k = 0; k < 8 && seen[k] != pid; k++)
+    ;
+  if (k == 8) {
+    k = next++ % 8;
+    seen[k] = pid, first[k] = now;
+    return;
+  }
+  if (first[k] == 0 || now - first[k] < 3)
+    return;
+  first[k] = 0; /* checked */
+  uint8_t info[0x80];
+  memset(info, 0, sizeof info);
+  if (sceKernelGetAppInfo(pid, info) != 0)
+    return;
+  char tid[10], path[96], title[128] = "", ver[16] = "?";
+  memcpy(tid, info + 0x10, 9);
+  tid[9] = 0;
+  snprintf(path, sizeof path, "/system_data/priv/appmeta/%s/param.sfo", tid);
+  static uint8_t sfo[16384];
+  FILE *f = fopen(path, "rb");
+  size_t n = f ? fread(sfo, 1, sizeof sfo, f) : 0;
+  if (f)
+    fclose(f);
+  sfo_get(sfo, n, "TITLE", title, sizeof title);
+  sfo_get(sfo, n, "APP_VER", ver, sizeof ver);
+  if (!strcasestr(title, "astro bot"))
+    return;
+  uint8_t code[9] = {0};
+  kernel_proc_copyout(pid, EBOOT_BASE + 0xc48320, code, sizeof code);
+  say("%s (%s, version %s) is not the build this payload knows: code %02x %02x %02x %02x", title,
+      tid, ver, code[0], code[1], code[2], code[3]);
+  const char *v = ver[0] == '0' && ver[1] ? ver + 1 : ver; /* "01.00" -> "1.00" */
+  if (strcmp(tid, "CUSA12392") != 0)
+    notify("AstroBotVR2: this Astro Bot is %s version %s. Only CUSA12392 (EU) version 1.00 "
+           "works for now.", tid, v);
+  else if (strcmp(v, "1.00") != 0)
+    notify("AstroBotVR2: this Astro Bot is version %s. Only version 1.00 works for now.", v);
+  else
+    notify("AstroBotVR2: this copy of Astro Bot 1.00 is a build it doesn't know. Please report "
+           "it with " OUT_DIR "/agent.log.");
+}
+
 /* Astro Bot 1.00: an eboot.bin whose image holds the tracking manager's SetRecentre code at
  * offset 0xc48320 (AstroQuest's build check). Nothing else of the game is needed yet, so this
  * matches from the first instructions on, before the game can open its setup dialog. */
@@ -662,16 +780,17 @@ static pid_t find_astro(pid_t skip) {
       break;
     p += structsize;
     uint8_t code[9];
-    if (pid != skip && strcmp(name, "eboot.bin") == 0 &&
-        kernel_proc_copyout(pid, EBOOT_BASE + 0xc48320, code, sizeof code) == 0 &&
+    if (pid == skip || strcmp(name, "eboot.bin") != 0)
+      continue;
+    if (kernel_proc_copyout(pid, EBOOT_BASE + 0xc48320, code, sizeof code) == 0 &&
         memcmp(code, k_recentre_100, sizeof code) == 0)
       found = pid;
+    else
+      check_other_astro(pid);
   }
   free(buf);
   return found;
 }
-
-int sceKernelGetAppInfo(int pid, void *info);
 
 /* The system's AV control service lets an app switch the output to VR only when its app info
  * carries attribute3 bit 0x400 (PS VR2), which a PS4 title never has. The kernel keeps the app
@@ -1017,7 +1136,7 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
       }
       rpos = sh.log_wpos;
     }
-    if (sh.cmd >= 2 && sh.cmd <= 8 && sh.cmd_seq != sh.cmd_ack) {
+    if (sh.cmd >= 2 && sh.cmd <= 9 && sh.cmd_seq != sh.cmd_ack) {
       if (sh.cmd == 2)
         say("resolved %d late imports", resolve_missing(pid));
       else if (sh.cmd == 5)
@@ -1031,6 +1150,11 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
           fprintf(f, "%u\n", (unsigned)sh.cmd_arg[0]);
           fclose(f);
         }
+      }
+      else if (sh.cmd == 9) {
+        char msg[200] = {0};
+        kernel_proc_copyout(pid, sh.cmd_arg[0], msg, sizeof msg - 1);
+        notify("%s", msg);
       }
       else if (sh.cmd == 6) {
         char nid[16] = {0};
@@ -1060,17 +1184,20 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
 int main(void) {
   mkdir(OUT_DIR, 0777);
   g_logf = fopen(OUT_DIR "/agent.log", "a");
-  if ((kernel_get_fw_version() >> 16) != 0x1360) {
-    say("firmware %x is not supported (13.60 only)", kernel_get_fw_version() >> 16);
+  unsigned fw = kernel_get_fw_version() >> 16;
+  if (fw != 0x1360) {
+    notify("AstroBotVR2 needs firmware 13.60. This console is on %x.%02x.", fw >> 8, fw & 0xff);
     return 1;
   }
   if (prepare(OUT_DIR) != 0 || load_gcn(OUT_DIR, &g_gcn, g_gcn_code, GCN_MAX_DWORDS) != 0) {
-    say("the PS VR2 libraries or the shader could not be built; see the lines above");
+    notify("AstroBotVR2: the PS VR2 files couldn't be built. Details in " OUT_DIR "/agent.log.");
     return 1;
   }
   g_ctl = ctl_open();
   say("resident, agent %ld bytes%s", (long)(agent_elf_end - agent_elf),
       g_ctl < 0 ? " (control port busy)" : "");
+  if (find_astro(-1) < 0) /* a re-send with the game open says nothing */
+    notify("AstroBotVR2 is ready. Start Astro Bot.");
   pid_t done = -1;
   for (;;) {
     pid_t pid = find_astro(done);
@@ -1089,10 +1216,13 @@ int main(void) {
     say("game pid %d (Astro Bot 1.00)", pid);
     int adopted = adopt_agent(pid) == 0;
     if (!adopted) {
+      find_sandbox();
       mark_vr2_app(pid);
       /* The game opens its "Connect PS VR" setup dialog early and polls it from its main loop,
        * so a thread passes through game code now and then; the agent's dialog hooks close it. */
       if (inject(pid) != 0) {
+        if (game_alive(pid, proc))
+          notify("AstroBotVR2 couldn't get into the game. Close Astro Bot and start it again.");
         say("load failed");
         done = pid;
         reset_game_state();

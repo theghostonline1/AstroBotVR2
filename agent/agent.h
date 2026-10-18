@@ -84,6 +84,7 @@ struct size_align {
 #define CMD_STAGE 7 /* injector: copy PS5 lib cmd_arg[0] (0-3) into the game's sandbox as
                      * /astrobotvr2/<name>; cmd_arg[1] = 1 deletes it */
 #define CMD_SAVE_IPD 8 /* injector: keep cmd_arg[0] (micrometres) for the next start */
+#define CMD_NOTIFY 9 /* injector: show (char *)cmd_arg[0] as a PS5 notification */
 int agent_request(u32 cmd);
 
 /* Imports: one function pointer per entry of imports.def. */

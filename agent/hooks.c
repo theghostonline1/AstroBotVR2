@@ -710,24 +710,71 @@ s32 hooks_register_buffers(s32 port, s32 start, void *const *addrs, s32 n, const
 }
 
 /* ---------------------------------------------------------------- audio */
-/* The game's audio ports, and where the system sends them: with PS VR the wearer heard the main
- * port and the TV the AUX port (type 127, a mix for whoever watches). */
+/* The game's audio ports, and where the system sends them. With PS VR the wearer heard the main
+ * port and the TV the AUX port (type 127, a mix for whoever watches), and the BGM port (type 1)
+ * went to both. PS VR2 keeps the TV quiet, so the AUX port plays silence and the BGM port opens
+ * as a main port, which the system sends to the headset's headphones only. A port's type is in
+ * bits 16-23 of its handle. */
+#define AUDIO_MAIN 0
+#define AUDIO_BGM 1
+#define AUDIO_AUX 127
 static struct {
   s32 handle, type;
 } g_audio[8];
-static volatile u32 g_naudio;
+static volatile u32 g_naudio, g_aux_silenced;
+/* the longest buffer a port takes: 2048 samples of 8 float channels */
+static const u8 g_silence[2048 * 8 * 4];
+
+static int is_aux(s32 h) { return h >= 0 && ((h >> 16) & 0xff) == AUDIO_AUX; }
 
 static s32 h_sceAudioOutOpen(s32 user, s32 type, s32 index, u32 len, u32 freq, u32 param) {
-  s32 h = CALL_ORIG(s32(*)(s32, s32, s32, u32, u32, u32), sceAudioOutOpen, user, type, index, len,
-                    freq, param);
-  LOG("audio: Open(user 0x%x, type %d, len %u, %u Hz, format 0x%x) -> 0x%x", user, type, len, freq,
-      param, h);
+  s32 h = -1;
+  if (type == AUDIO_BGM)
+    h = CALL_ORIG(s32(*)(s32, s32, s32, u32, u32, u32), sceAudioOutOpen, user, AUDIO_MAIN, index,
+                  len, freq, param);
+  int moved = h >= 0;
+  if (h < 0)
+    h = CALL_ORIG(s32(*)(s32, s32, s32, u32, u32, u32), sceAudioOutOpen, user, type, index, len,
+                  freq, param);
+  LOG("audio: Open(user 0x%x, type %d, len %u, %u Hz, format 0x%x) -> 0x%x%s", user, type, len,
+      freq, param, h,
+      moved ? " (as a main port: headphones only)"
+            : type == AUDIO_AUX && h >= 0 ? " (TV mix: played as silence)" : "");
   u32 n = g_naudio;
   if (h >= 0 && n < 8) {
     g_audio[n].handle = h, g_audio[n].type = type;
     g_naudio = n + 1;
   }
   return h;
+}
+
+static s32 h_sceAudioOutOutput(s32 h, const void *buf) {
+  if (buf && is_aux(h)) {
+    buf = g_silence;
+    __atomic_fetch_add(&g_aux_silenced, 1, __ATOMIC_RELAXED);
+  }
+  return CALL_ORIG(s32(*)(s32, const void *), sceAudioOutOutput, h, buf);
+}
+
+/* SceAudioOutOutputParam */
+struct audio_out_param {
+  s32 handle;
+  const void *ptr;
+};
+
+static s32 h_sceAudioOutOutputs(const struct audio_out_param *p, u32 num) {
+  struct audio_out_param q[25];
+  if (p && num <= 25) {
+    for (u32 i = 0; i < num; i++) {
+      q[i] = p[i];
+      if (q[i].ptr && is_aux(q[i].handle)) {
+        q[i].ptr = g_silence;
+        __atomic_fetch_add(&g_aux_silenced, 1, __ATOMIC_RELAXED);
+      }
+    }
+    p = q;
+  }
+  return CALL_ORIG(s32(*)(const struct audio_out_param *, u32), sceAudioOutOutputs, p, num);
 }
 
 void hooks_log_audio(void) {
@@ -740,6 +787,7 @@ void hooks_log_audio(void) {
         g_audio[i].type, g_audio[i].handle, rc, *(u16 *)st, st[2], *(s16 *)(st + 4),
         *(u16 *)(st + 6));
   }
+  LOG("audio: %u TV mix buffers played as silence", g_aux_silenced);
 }
 
 static s32 h_sceVideoOutSubmitFlip(s32 vo, s32 index, u32 mode, s64 arg) {

@@ -60,6 +60,8 @@ sceVideoOutAddVblankEvent
 sceVideoOutGetFlipStatus
 sceVideoOutSubmitFlip
 sceAudioOutOpen
+sceAudioOutOutput
+sceAudioOutOutputs
 sceAudioInOpen
 sceAudioInHqOpen
 sceVideoOutAddFlipEvent

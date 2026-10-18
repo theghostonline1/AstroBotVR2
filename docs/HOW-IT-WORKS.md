@@ -59,6 +59,14 @@ Then it:
   agent;
 - detaches. The game never stops for more than a moment.
 
+Any other copy of Astro Bot (another region or version) gets a notification
+saying which one it is, instead of the payload waiting in silence. So do the
+other ways it can't start: the wrong firmware, or the libraries not loading.
+
+The output only switches to VR once PS VR2 says it's ready. Switched while
+the headset is off, the system puts its own "turn on PS VR2" screen over the
+game, so the agent shows a notification and waits instead.
+
 From then on the payload relays the agent's log and serves its requests over
 a small shared memory block: copy a library into the sandbox, re-point an
 import of a loaded library, resolve imports of libraries loaded later. When
@@ -252,10 +260,11 @@ reprojection did.
 The game opens its main audio port (7.1), an AUX port (type 127, the mix PS
 VR sent to the TV for whoever watches), a music port and the controller's
 speaker, and records from the microphone for blowing at things. On a PS5 the
-system already routes them the way a PS4 with PS VR did: the main port goes
-to headphones only (the PS VR2's earphones) and the AUX port to the TV. So
-nothing is changed there. (AstroQuest mutes the AUX port, because a PC plays
-both on one device.)
+main port goes to headphones only (the PS VR2's earphones), the AUX port goes
+to the TV, and the music port goes to both. PS VR2 games leave the TV quiet,
+so the agent does the same: the AUX port plays silence, and the music port is
+opened as a second main port, which only the headphones get. (AstroQuest
+mutes the AUX port too.)
 
 ## Where the time went
 

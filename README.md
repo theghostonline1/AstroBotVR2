@@ -24,6 +24,8 @@ the controller.
 - 60 fps from the game, reprojected to 120 Hz in the headset, in step with
   the headset's own refresh
 - The TV shows what the headset shows, like PS VR did
+- Sound only goes to the headset's earphones, so the TV stays quiet like it
+  does with PS VR2 games
 - Taking the headset off pauses the game, putting it back on carries on
 - The PS VR2 field of view: the game is told the headset's real lens angles,
   so the picture fills the view at the right scale
@@ -37,8 +39,11 @@ Known limits:
 
 - Only **CUSA12392 version 1.00** (the EU release, as it comes on the disc
   or without updates) is recognised. Other versions and regions are not
-  supported yet, and the payload simply waits if it doesn't find 1.00.
-- Only **firmware 13.60**.
+  supported yet. If you start one, a notification tells you which copy it
+  found.
+- Only **firmware 13.60**. Firmware from before PS VR2 came out (like 4.03)
+  doesn't have the PS VR2 parts of the system at all, so it can't work there.
+- Only Astro Bot. Other PS VR games each need their own work.
 - The controller has no position tracking (PS VR used the light bar for that),
   so it is held at a fixed spot in front of you and only its rotation is live.
   You can move that spot (see Controls).
@@ -62,7 +67,9 @@ Known limits:
 2. The first time, it builds the PS VR2 libraries and the reprojection shader
    from your own console's firmware into `/data/astrobotvr2`. This takes a few
    seconds and only happens once.
-3. Put the headset on and start Astro Bot from the home screen.
+3. Put the headset on and start Astro Bot from the home screen. If PS VR2 is
+   off, a notification asks you to turn it on and the game goes to the
+   headset once it's on.
 
 Your seat (where the game thinks you sit, and which way is forward) is set
 from where your head is when the game starts, and again when you put the

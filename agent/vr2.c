@@ -145,6 +145,35 @@ static int open_hmd(void) {
   return g_hmd < 0 ? -1 : 0;
 }
 
+/* The output switches to VR only once PS VR2 is ready (Hmd2 status 0). Switched while the
+ * headset is off (status 2), the system puts its own "turn on PS VR2" screen over the game.
+ * The game runs on meanwhile. A status other than "off" that never turns ready gets 20 s. */
+static void wait_headset_ready(void) {
+  u8 info[64];
+  for (u32 i = 0; g_shared.cmd != CMD_QUIT; i++) {
+    memset(info, 0, sizeof info);
+    int rc = sceHmd2GetDeviceInformation(info);
+    u32 st = *(u32 *)info;
+    if (rc == 0 && st == 0) {
+      if (i)
+        LOG("vr2: headset ready after %u s", i / 2);
+      return;
+    }
+    if (i == 0)
+      LOG("vr2: headset not ready (status %u, rc 0x%x): the VR switch waits for it", st, rc);
+    if (i == 2) {
+      g_shared.cmd_arg[0] = (u64) "AstroBotVR2: turn on your PS VR2. The game goes to the "
+                                  "headset as soon as it's on.";
+      agent_request(CMD_NOTIFY);
+    }
+    if (st != 2 && i >= 40) {
+      LOG("vr2: headset status %u for 20 s, switching anyway", st);
+      return;
+    }
+    sceKernelUsleep(500000);
+  }
+}
+
 /* ---------------------------------------------------------------- output */
 static int output_init(void) {
   struct size_align wb = sceHmd2ReprojectionQueryBufferSizeAlign();
@@ -317,7 +346,13 @@ static void game_loop(void) {
       u8 info[64];
       memset(info, 0, sizeof info);
       next_mount = now + 500000;
-      if (sceHmd2GetDeviceInformation(info) == 0 && (int)(info[20] != 0) != mounted) {
+      static u32 last_status = ~0u;
+      int irc = sceHmd2GetDeviceInformation(info);
+      if (*(u32 *)info != last_status) {
+        LOG("vr2: headset status %u (rc 0x%x, worn %u)", *(u32 *)info, irc, info[20]);
+        last_status = *(u32 *)info;
+      }
+      if (irc == 0 && (int)(info[20] != 0) != mounted) {
         LOG("vr2: headset %s", mounted < 0 ? (info[20] ? "on" : "off")
                                            : (info[20] ? "put on" : "taken off"));
         settle_at = mounted == 0 && info[20] ? now + 2000000 : 0;
@@ -404,8 +439,12 @@ static void *vr2_thread(void *arg) {
   }
   if (load_stack() != 0 || open_hmd() != 0) {
     LOG("vr2: the PS VR2 libraries could not be started");
+    g_shared.cmd_arg[0] = (u64) "AstroBotVR2: the PS VR2 libraries didn't load in the game. Is "
+                                "kstuff loaded?";
+    agent_request(CMD_NOTIFY);
     return 0;
   }
+  wait_headset_ready();
   if (tracker_init() != 0)
     LOG("vr2: no head tracking");
   if (output_init() != 0 || register_game_pairs() != 0) {
