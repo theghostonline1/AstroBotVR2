@@ -1,0 +1,30 @@
+# AstroBotVR2 agent: freestanding, position independent, loaded into the game by the payload.
+LLVM ?= /opt/homebrew/opt/llvm/bin
+CC := $(LLVM)/clang
+# Homebrew ships lld in its own formula
+LLD ?= $(firstword $(wildcard $(LLVM)/ld.lld /opt/homebrew/opt/lld/bin/ld.lld) ld.lld)
+CFLAGS := -target x86_64-unknown-freebsd12 -ffreestanding -fno-builtin -nostdlib -fPIC \
+	-fvisibility=hidden -O2 -Wall -fno-stack-protector -fno-asynchronous-unwind-tables \
+	-fno-unwind-tables -mno-red-zone -std=gnu11 -fno-omit-frame-pointer
+SRCS := core.c hooks.c vr.c vr2.c gen1.c ps5compat.c mirror.c
+OBJS := $(SRCS:%.c=build/%.o)
+HDRS := agent.h psvr1.h vr.h vr2.h nids_gen.h hooks.inc imports.inc mirror_gcn.h
+
+all: build/agent.elf
+
+nids_gen.h hooks.inc: imports.def hooks.def ../tools/gen_nids.py
+	python3 ../tools/gen_nids.py .
+
+mirror_gcn.h: mirror.s ../tools/gcn_asm.py
+	python3 ../tools/gcn_asm.py mirror.s $@ k_mirror_gcn
+
+build/%.o: %.c $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+build/agent.elf: $(OBJS)
+	$(LLD) -pie --no-dynamic-linker -z max-page-size=0x4000 -z norelro --hash-style=sysv \
+		-e astro_hdr -o $@ $(OBJS)
+
+clean:
+	rm -rf build nids_gen.h hooks.inc

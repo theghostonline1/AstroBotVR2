@@ -1,0 +1,105 @@
+/* AstroBotVR2 agent: freestanding code that runs inside the PS4 game process.
+ * The payload (payload/main.c) maps it, applies its relative relocations,
+ * resolves its imports by NID in the game's modules, points the game's GOT
+ * slots for the hooked functions at it and saves the old values in the
+ * hooks' "orig" pointers.
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "nids_gen.h"
+
+typedef int8_t s8;
+typedef uint8_t u8;
+typedef int16_t s16;
+typedef uint16_t u16;
+typedef int32_t s32;
+typedef uint32_t u32;
+typedef int64_t s64;
+typedef uint64_t u64;
+
+#define AGENT_MAGIC 0x32524f5254534100ull /* "\0ASTROR2": header has vr_state */
+#define LOG_SIZE (256 * 1024)
+
+struct agent_import {
+  const char *module;
+  const char *nid;
+  void **slot;
+};
+
+struct agent_hook {
+  const char *nid;
+  void *hook;
+  void **orig;
+  u64 slot; /* game VA of the eboot GOT slot (filled by the injector, 0 = not imported) */
+};
+
+/* Shared with the injector, which polls it with kernel reads. */
+struct agent_shared {
+  volatile u64 log_wpos; /* bytes ever written; the ring holds the last LOG_SIZE */
+  volatile u32 log_lock;
+  volatile u32 boot_done;
+  volatile u32 cmd;      /* written by the injector */
+  volatile u32 cmd_seq;
+  volatile u64 cmd_arg[4];
+  volatile u32 cmd_ack;
+  volatile u32 repatch;  /* set by the agent: GOT needs re-pointing (injector does it) */
+  char log[LOG_SIZE];
+};
+
+/* Hmd2's reprojection shader as GCN code: built on the console by the injector (from the
+ * console's own libSceHmd2) and written here before the agent is mapped. */
+#define GCN_MAX_DWORDS 0x1400
+struct agent_gcn {
+  u32 magic, dwords, rsrc1_vgprs, rsrc1_sgprs;
+  u32 code[GCN_MAX_DWORDS];
+};
+
+struct agent_header {
+  u64 magic;
+  struct agent_import *imports;
+  u32 nimports;
+  struct agent_hook *hooks;
+  u32 nhooks;
+  struct agent_shared *shared;
+  void (*boot)(void); /* unused */
+  void *vr_state;     /* struct vr_state; its first vr_persist bytes survive a hot swap */
+  u32 vr_persist;
+  void *unbound_stub; /* what CMD_STUB points unbound imports at */
+  struct agent_gcn *gcn;
+  u32 ipd_um; /* written by the injector: the eye distance saved by CMD_SAVE_IPD, 0 = none */
+  u32 pad;
+};
+
+struct size_align {
+  u64 size, align;
+};
+
+#define CMD_QUIT 1
+#define CMD_RESOLVE 2 /* injector: resolve every import slot that is still zero */
+#define CMD_STUB 5    /* injector: unbound imports of modules cmd_arg[0..3] -> unbound_stub */
+#define CMD_OVERRIDE 6 /* injector: module cmd_arg[0]'s import of NID (char *)cmd_arg[1] -> cmd_arg[2] */
+#define CMD_STAGE 7 /* injector: copy PS5 lib cmd_arg[0] (0-3) into the game's sandbox as
+                     * /astrobotvr2/<name>; cmd_arg[1] = 1 deletes it */
+#define CMD_SAVE_IPD 8 /* injector: keep cmd_arg[0] (micrometres) for the next start */
+int agent_request(u32 cmd);
+
+/* Imports: one function pointer per entry of imports.def. */
+#define IMP(ret, name, args) extern ret(*name) args;
+#include "imports.inc"
+#undef IMP
+
+void agent_log(const char *fmt, ...);
+int agent_vsnprintf(char *out, size_t n, const char *fmt, __builtin_va_list ap);
+int agent_snprintf(char *out, size_t n, const char *fmt, ...);
+void *memcpy(void *d, const void *s, size_t n);
+void *memset(void *d, int c, size_t n);
+int memcmp(const void *a, const void *b, size_t n);
+size_t strlen(const char *s);
+
+extern struct agent_shared g_shared;
+extern struct agent_gcn g_gcn;
+
+#define LOG(...) agent_log(__VA_ARGS__)

@@ -1,0 +1,7 @@
+build/
+*.o
+*.elf
+agent/nids_gen.h
+agent/hooks.inc
+.DS_Store
+__pycache__/

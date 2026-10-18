@@ -1,0 +1,212 @@
+/* The PS5 VR libraries (AgcDriver, Agc, Hmd2, VrTracker2) in a PS4 process. Each fix is an
+ * import of one library pointed at a wrapper here; the game's own view of the system stays as it
+ * was. Offsets into libSceVideoOut are for its FW 13.60 build (the payload refuses other
+ * firmware).
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+#include "vr2.h"
+
+/* ---------------------------------------------------------------- PS5-side threads */
+/* VideoOut refuses a PS4 process the native output bus Hmd2 opens (0x200) and the PS5 pixel
+ * formats it registers. Its sceKernelIsPs4Process and get_authinfo imports answer "PS5" on the
+ * threads the PS5 libraries run on (the VR thread and every thread they create); the game's
+ * threads and its own TV port keep the real answers. */
+static void *volatile g_ps5_threads[48];
+static volatile u32 g_nps5;
+
+void ps5compat_mark_thread(void) {
+  u32 i = __atomic_fetch_add(&g_nps5, 1, __ATOMIC_SEQ_CST);
+  if (i < 48)
+    g_ps5_threads[i] = scePthreadSelf();
+}
+
+static int is_ps4_for_thread(void) {
+  void *self = scePthreadSelf();
+  for (u32 i = 0; i < g_nps5 && i < 48; i++)
+    if (g_ps5_threads[i] == self)
+      return 0;
+  return sceKernelIsPs4Process();
+}
+
+/* authinfo capability bit 62 gives a port the PS5 pixel formats (VideoOut sub_1c7e0) */
+static int authinfo_for_thread(int pid, void *info) {
+  int rc = get_authinfo(pid, info);
+  if (rc == 0 && info && !is_ps4_for_thread())
+    *(u64 *)((u8 *)info + 8) |= 1ull << 62;
+  return rc;
+}
+
+static struct {
+  void *(*entry)(void *);
+  void *arg;
+} g_tramp[48];
+static volatile u32 g_ntramp;
+
+static void *ps5_thread_entry(void *p) {
+  ps5compat_mark_thread();
+  return g_tramp[(u64)p].entry(g_tramp[(u64)p].arg);
+}
+
+static int ps5_pthread_create(void *thr, const void *attr, void *(*entry)(void *), void *arg,
+                              const char *name) {
+  u32 i = __atomic_fetch_add(&g_ntramp, 1, __ATOMIC_SEQ_CST);
+  if (i >= 48)
+    return scePthreadCreate(thr, attr, entry, arg, name);
+  g_tramp[i].entry = entry;
+  g_tramp[i].arg = arg;
+  return scePthreadCreate(thr, attr, ps5_thread_entry, (void *)(u64)i, name);
+}
+
+/* ---------------------------------------------------------------- app info, status, SDK */
+/* Hmd2 refuses an app whose param.json attribute3 lacks 0x400 (PS VR2); a PS4 title has none. */
+static int appinfo_with_vr2(int pid, u8 *info) {
+  int rc = sceKernelGetAppInfo(pid, info);
+  if (rc == 0 && info) {
+    *(u32 *)(info + 0x4c) |= 0x400;
+    if (info[0x4b] == 1)
+      info[0x4b] = 0;
+  }
+  return rc;
+}
+
+/* With the headset in VR mode the system reports this PS4 title as running in the background
+ * (status byte 5), and Hmd2 then shows black. Hmd2's view clears it. */
+static int status_foreground(u8 *st) {
+  int rc = sceSystemServiceGetStatus ? sceSystemServiceGetStatus(st) : -1;
+  if (rc == 0 && st)
+    st[5] = 0;
+  return rc;
+}
+
+/* A PS4 process has no PS5 SDK version, and VrTracker2 gives up without one. */
+static int sdk_version(u32 *out) {
+  int rc = sceKernelGetProsperoCompiledSdkVersion ? sceKernelGetProsperoCompiledSdkVersion(out) : -1;
+  if (rc != 0 && out) {
+    *out = 0x07000000;
+    rc = 0;
+  }
+  return rc;
+}
+
+/* libSceVideoOut caches whether param.json lets the app change the output layout (attribute3
+ * 0x400; data +0x358d4). EnableVrMode needs it. */
+void ps5compat_allow_vr_layout(void) {
+  u64 base = vr2_module_base(vr2_find_module("libSceVideoOut.sprx"));
+  if (base)
+    *(volatile u32 *)(base + 0x358d4) = 1;
+}
+
+/* ---------------------------------------------------------------- linear headset buffers */
+/* GCN can't address the RDNA 64KB_R_X swizzle Hmd2 uses for the headset buffers, so they are
+ * registered linear (VideoOut tiling 1). VideoOut takes linear display buffers only on a port
+ * with the devkit "Enhanced Display Buffer Attribute" (port +0x704), which the export
+ * Wu+K43K3ToE(port) sets; it also sets five process-wide flags (data +0x3007c, +0x30018,
+ * +0x30080, +0x30084, +0x30088), which are put back so the game's own port is unaffected. */
+static void set_buffer_attr2(u32 *attr, u64 format, u32 tiling, u32 w, u32 h, u64 option, u32 r0,
+                             u64 r1) {
+  if (w == 4000 && h == 2040)
+    tiling = 1;
+  sceVideoOutSetBufferAttribute2(attr, format, tiling, w, h, option, r0, r1);
+}
+
+static void enhance_port(int handle) {
+  u64 vo = vr2_module_base(vr2_find_module("libSceVideoOut.sprx"));
+  if (!vo || !sceVideoOutEnhancedAttribute)
+    return;
+  volatile u8 *g = (volatile u8 *)vo;
+  u32 a = *(volatile u32 *)(g + 0x3007c), b = *(volatile u32 *)(g + 0x30018);
+  u8 c = g[0x30080], d = g[0x30084], e = g[0x30088];
+  sceVideoOutEnhancedAttribute(handle);
+  *(volatile u32 *)(g + 0x3007c) = a, *(volatile u32 *)(g + 0x30018) = b;
+  g[0x30080] = c, g[0x30084] = d, g[0x30088] = e;
+}
+
+static int register_buffers2(int handle, int set, int start, void **bufs, int num, const void *attr,
+                             int category, const void *option) {
+  int linear = attr && ((const u32 *)attr)[1] == 1;
+  if (linear)
+    enhance_port(handle);
+  int rc = sceVideoOutRegisterBuffers2(handle, set, start, bufs, num, attr, category, option);
+  if (rc == 0 && linear) {
+    /* the pitch VideoOut chose is in its copy of the attribute: port +0x248 + set * 0x108,
+     * +0xa0 attribute, +0xb4 pitch (ports looked up and released with sub_10400/sub_103c0) */
+    u64 vo = vr2_module_base(vr2_find_module("libSceVideoOut.sprx"));
+    void *(*lookup)(int) = (void *(*)(int))(vo + 0x10400);
+    void (*release)(void *) = (void (*)(void *))(vo + 0x103c0);
+    void *wr = vo ? lookup(handle) : 0;
+    if (wr) {
+      const u32 *rec = (const u32 *)(*(u8 **)wr + 0x248 + (u64)set * 0x108 + 0xa0);
+      if (rec[5] >= rec[3] && rec[5] <= 8192)
+        g_display_pitch = rec[5];
+      release(wr);
+    }
+    LOG("vr2: headset buffers linear, pitch %u", g_display_pitch);
+  }
+  return rc;
+}
+
+/* ---------------------------------------------------------------- the libraries' messages */
+static void lib_line(const char *text, size_t n) {
+  char buf[400];
+  if (n >= sizeof buf)
+    n = sizeof buf - 1;
+  memcpy(buf, text, n);
+  while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
+    n--;
+  buf[n] = 0;
+  if (n)
+    LOG("lib: %s", buf);
+}
+
+static int lib_printf(const char *fmt, ...) {
+  char buf[400];
+  __builtin_va_list ap;
+  __builtin_va_start(ap, fmt);
+  int n = agent_vsnprintf(buf, sizeof buf, fmt, ap);
+  __builtin_va_end(ap);
+  lib_line(buf, strlen(buf));
+  return n;
+}
+
+static int lib_fprintf(void *f, const char *fmt, ...) {
+  (void)f;
+  char buf[400];
+  __builtin_va_list ap;
+  __builtin_va_start(ap, fmt);
+  int n = agent_vsnprintf(buf, sizeof buf, fmt, ap);
+  __builtin_va_end(ap);
+  lib_line(buf, strlen(buf));
+  return n;
+}
+
+static int lib_puts(const char *s) {
+  lib_line(s, strlen(s));
+  return 0;
+}
+
+static size_t lib_fwrite(const void *p, size_t size, size_t count, void *f) {
+  (void)f;
+  lib_line(p, size * count);
+  return count;
+}
+
+/* ---------------------------------------------------------------- */
+void ps5compat_install(const int h[NLIBS]) {
+  for (int i = 0; i < NLIBS; i++) {
+    vr2_override(h[i], NID_scePthreadCreate, (void *)ps5_pthread_create);
+    vr2_override(h[i], "hcuQgD53UxM", (void *)lib_printf);
+    vr2_override(h[i], "fffwELXNVFA", (void *)lib_fprintf);
+    vr2_override(h[i], "YQ0navp+YIc", (void *)lib_puts);
+    vr2_override(h[i], "MpxhMh8QFro", (void *)lib_fwrite);
+  }
+  vr2_override(h[LIB_HMD2], NID_sceKernelGetAppInfo, (void *)appinfo_with_vr2);
+  vr2_override(h[LIB_HMD2], NID_sceSystemServiceGetStatus, (void *)status_foreground);
+  vr2_override(h[LIB_HMD2], NID_sceVideoOutSetBufferAttribute2, (void *)set_buffer_attr2);
+  vr2_override(h[LIB_HMD2], NID_sceVideoOutRegisterBuffers2, (void *)register_buffers2);
+  vr2_override(h[LIB_VRTRACKER2], NID_sceKernelGetProsperoCompiledSdkVersion,
+               (void *)sdk_version);
+  int vo = vr2_find_module("libSceVideoOut.sprx");
+  if (vo >= 0) {
+    vr2_override(vo, NID_sceKernelIsPs4Process, (void *)is_ps4_for_thread);
+    vr2_override(vo, NID_get_authinfo, (void *)authinfo_for_thread);
+  }
+}

@@ -1,0 +1,1116 @@
+/* AstroBotVR2: puts the agent into Astro Bot Rescue Mission (the PS4 game) and stays resident
+ * as its controller.
+ *
+ * 1. Builds, on the first run, the PS VR2 libraries and the GCN reprojection shader from this
+ *    console's own firmware (prepare.c).
+ * 2. Waits for the game, then maps the agent (agent/build/agent.elf, embedded) into it with
+ *    ptrace, applies its R_X86_64_RELATIVE relocations and resolves its imports by NID in the
+ *    game's own modules.
+ * 3. Reads the eboot's import relocations from the kernel's dynlib object (dynsec +0x28 symtab,
+ *    +0x38 strtab, +0x48 jmprel) and points the GOT slot of every hooked NID at the agent,
+ *    saving the old value in the hook's orig.
+ * 4. Detaches, then relays the agent's log to klog and /data/astrobotvr2/agent.log, serves the
+ *    agent's requests, and re-points GOT slots that a module load re-bound.
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+#include <elf.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <sys/wait.h>
+#include <machine/reg.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <ps5/kernel.h>
+
+#include "pt.h"
+
+#define OUT_DIR "/data/astrobotvr2"
+#include "prepare.h"
+static struct gcn_file g_gcn;
+static unsigned g_gcn_code[GCN_MAX_DWORDS];
+#define PAGE 0x4000
+#define LOG_SIZE (256 * 1024)
+#define AGENT_MAGIC 0x32524f5254534100ull
+#define EBOOT_BASE 0x400000
+
+extern const uint8_t agent_elf[];
+extern const uint8_t agent_elf_end[];
+__asm__(".section .rodata\n.global agent_elf\n.global agent_elf_end\n.balign 16\n"
+        "agent_elf:\n.incbin \"../agent/build/agent.elf\"\nagent_elf_end:\n.previous\n");
+
+/* Layouts as in agent/agent.h, with game pointers as u64. */
+struct a_import {
+  uint64_t module, nid, slot;
+};
+struct a_hook {
+  uint64_t nid, hook, orig, slot;
+};
+struct a_header {
+  uint64_t magic;
+  uint64_t imports;
+  uint32_t nimports, pad0;
+  uint64_t hooks;
+  uint32_t nhooks, pad1;
+  uint64_t shared;
+  uint64_t boot;
+  uint64_t vr_state; /* AGENT_MAGIC (2) and later */
+  uint32_t vr_persist, pad2;
+  uint64_t unbound_stub;
+  uint64_t gcn; /* struct agent_gcn: the GCN reprojection shader goes here */
+  uint32_t ipd_um, pad3; /* the eye distance kept from an earlier session (OUT_DIR/ipd) */
+};
+struct a_shared_head {
+  uint64_t log_wpos;
+  uint32_t log_lock, boot_done, cmd, cmd_seq;
+  uint64_t cmd_arg[4];
+  uint32_t cmd_ack, repatch;
+};
+
+static uint64_t g_base;    /* agent base in the game */
+static uint8_t *g_mirror;  /* local copy of the agent image */
+static size_t g_size;
+static FILE *g_logf;
+static uint64_t g_hdroff;
+
+#define G2M(a) (g_mirror + ((uint64_t)(a) - g_base))
+
+void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void say(const char *fmt, ...) {
+  char buf[512];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  printf("astrobotvr2: %s\n", buf);
+  if (g_logf) {
+    fprintf(g_logf, "astrobotvr2: %s\n", buf);
+    fflush(g_logf);
+  }
+}
+
+/* The agent loads the PS5 libraries from inside the game's sandbox (/astrobotvr2/... there):
+ * the game can't see /data, and giving it the real root let its level loader fail /app0 reads.
+ * The sandbox's filesystem holds only about 1.5 MB, so the agent stages one library at a time
+ * and deletes it after loading. */
+static const char *const g_libs[] = {"libSceAgcDriver.sprx", "libSceAgc.sprx", "libSceHmd2.sprx",
+                                     "libSceVrTracker2.sprx"};
+#define SANDBOX_LIBS "/mnt/sandbox/CUSA12392_000/astrobotvr2"
+
+static void stage_lib(uint64_t i, uint64_t del) {
+  if (i >= sizeof g_libs / sizeof g_libs[0])
+    return;
+  char src[128], dst[128];
+  snprintf(src, sizeof src, OUT_DIR "/libs/%s", g_libs[i]);
+  snprintf(dst, sizeof dst, SANDBOX_LIBS "/%s", g_libs[i]);
+  if (del) {
+    say("stage: delete %s -> %d", dst, unlink(dst) == 0 ? 0 : errno);
+    return;
+  }
+  if (mkdir(SANDBOX_LIBS, 0777) != 0 && errno != EEXIST) {
+    say("stage: mkdir " SANDBOX_LIBS ": errno %d", errno);
+    return;
+  }
+  static char buf[256 * 1024];
+  int in = open(src, O_RDONLY), out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0777);
+  long total = 0;
+  ssize_t n = 0;
+  int err = 0;
+  while (in >= 0 && out >= 0 && !err && (n = read(in, buf, sizeof buf)) > 0)
+    for (ssize_t done = 0; done < n;) {
+      ssize_t w = write(out, buf + done, n - done);
+      if (w <= 0) {
+        err = w < 0 ? errno : -1;
+        break;
+      }
+      done += w, total += w;
+    }
+  if (in < 0 || out < 0 || n < 0)
+    err = errno;
+  say("stage: %s -> %ld bytes%s (errno %d)", dst, total, err ? " FAILED" : "", err);
+  if (in >= 0)
+    close(in);
+  if (out >= 0)
+    close(out);
+}
+
+/* ---- the eboot's import table, from the kernel's dynlib object ---- */
+struct import_slot {
+  char nid[16];
+  uint64_t slot;
+};
+static struct import_slot *g_slots;
+static int g_nslots;
+
+static int read_eboot_imports(pid_t pid) {
+  intptr_t proc = kernel_get_proc(pid);
+  uint64_t obj = 0;
+  if (!proc || kernel_copyout(proc + 0x3e8, &obj, 8) != 0)
+    return -1;
+  for (int i = 0; obj && i < 300; i++) {
+    uint8_t o[0x180];
+    if (kernel_copyout(obj, o, sizeof o) != 0)
+      return -1;
+    if (*(uint64_t *)&o[0x28] == 0) { /* handle 0: eboot */
+      uint64_t dynsec = *(uint64_t *)&o[0x148];
+      uint64_t s[0x60 / 8];
+      if (kernel_copyout(dynsec, s, sizeof s) != 0)
+        return -1;
+      uint64_t symtab = s[5], symsz = s[6], strtab = s[7], strsz = s[8], jmprel = s[9],
+               jmpsz = s[10];
+      uint8_t *sym = malloc(symsz), *str = malloc(strsz + 1), *jr = malloc(jmpsz);
+      if (!sym || !str || !jr || kernel_copyout(symtab, sym, symsz) ||
+          kernel_copyout(strtab, str, strsz) || kernel_copyout(jmprel, jr, jmpsz))
+        return -1;
+      str[strsz] = 0;
+      g_nslots = (int)(jmpsz / 24);
+      free(g_slots);
+      g_slots = calloc(g_nslots, sizeof *g_slots);
+      for (int k = 0; k < g_nslots; k++) {
+        Elf64_Rela *r = (Elf64_Rela *)(jr + k * 24);
+        Elf64_Sym *sy = (Elf64_Sym *)(sym + ELF64_R_SYM(r->r_info) * 24);
+        const char *name = (const char *)str + sy->st_name;
+        size_t n = strcspn(name, "#");
+        if (n > 15)
+          n = 15;
+        memcpy(g_slots[k].nid, name, n);
+        g_slots[k].slot = EBOOT_BASE + r->r_offset;
+      }
+      free(sym);
+      free(str);
+      free(jr);
+      return 0;
+    }
+    obj = *(uint64_t *)&o[0];
+  }
+  return -1;
+}
+
+static uint64_t slot_of(const char *nid) {
+  for (int k = 0; k < g_nslots; k++)
+    if (strcmp(g_slots[k].nid, nid) == 0)
+      return g_slots[k].slot;
+  return 0;
+}
+
+/* ---- an agent already in the game (this payload was sent again) ----
+ * /data/astrobotvr2/agent_state: "<pid> <base> <header offset> <size>". The agent keeps running
+ * and this payload takes over serving it, from a copy of its image. */
+static int adopt_agent(pid_t pid) {
+  FILE *f = fopen(OUT_DIR "/agent_state", "r");
+  if (!f)
+    return -1;
+  int ppid = -1;
+  unsigned long base = 0, hdroff = 0, size = 0;
+  int n = fscanf(f, "%d %lx %lx %lx", &ppid, &base, &hdroff, &size);
+  fclose(f);
+  if (n < 4 || ppid != pid || !size || size > 64 << 20 || hdroff >= size)
+    return -1;
+  uint64_t magic = 0;
+  if (kernel_proc_copyout(pid, base + hdroff, &magic, 8) != 0 || magic != AGENT_MAGIC)
+    return -1;
+  g_mirror = malloc(size);
+  if (!g_mirror || kernel_proc_copyout(pid, base, g_mirror, size) != 0) {
+    free(g_mirror);
+    g_mirror = NULL;
+    return -1;
+  }
+  g_base = base, g_size = size, g_hdroff = hdroff;
+  say("the agent is already in the game (at 0x%lx): serving it", base);
+  return 0;
+}
+
+/* Import slots the trap fallback (inject_by_trap, below) points at unmapped pages. */
+#define TRAP_BASE 0x2a0000ull
+static const char *const k_trap_nids[] = {
+    "Ud7j3+RDIBg", /* sceHmdSetupDialogUpdateStatus */
+    "6lVRHMV5LY0", /* sceHmdSetupDialogGetResult */
+    "q1cHNfGycLI", /* scePadRead */
+    "4J2sUJmuHZQ", /* sceKernelGetProcessTime */
+    "1jfXLRVzisc", /* sceKernelUsleep */
+    "s-J66ar9g50", /* sceHmdInitialize315 */
+    "NB1Y2kA2jCY", /* sceHmdSetupDialogInitialize */
+    "NNgiV4T+akU", /* sceHmdSetupDialogOpen */
+    "d2g5Ij7EUzo", /* sceHmdOpen */
+};
+#define NTRAPS (sizeof k_trap_nids / sizeof k_trap_nids[0])
+
+static int trap_index(uint64_t rip) {
+  if (rip < TRAP_BASE || (rip - TRAP_BASE) % 0x1000 || (rip - TRAP_BASE) / 0x1000 >= NTRAPS)
+    return -1;
+  return (int)((rip - TRAP_BASE) / 0x1000);
+}
+
+/* Call fn(a0) on the stopped thread: a fresh stack 1 KiB below the red zone, returning to
+ * address 0, where the fault stops it again; then the thread's registers are put back. */
+static long call_in_game(pid_t pid, uint64_t fn, uint64_t a0) {
+  struct reg bak, r;
+  if (pt_getregs(pid, &bak) != 0)
+    return -1;
+  r = bak;
+  uint64_t sp = ((bak.r_rsp - 1024) & ~(uint64_t)0xf) - 8, zero = 0;
+  if (pt_copyin(pid, &zero, sp, 8) != 0)
+    return -1;
+  r.r_rsp = sp;
+  r.r_rip = fn;
+  r.r_rdi = a0;
+  if (pt_setregs(pid, &r) != 0)
+    return -1;
+  long ret = -1;
+  for (int i = 0; i < 50; i++) {
+    if (pt_continue(pid, 0) != 0)
+      break;
+    int st = 0, waited = 0;
+    for (; waited < 3000; waited++) {
+      pid_t w = waitpid(pid, &st, WNOHANG);
+      if (w == pid)
+        break;
+      usleep(1000);
+    }
+    if (waited >= 3000) {
+      say("call_in_game: no return after 3 s");
+      kill(pid, SIGSTOP);
+      waitpid(pid, &st, 0);
+      break;
+    }
+    if (!WIFSTOPPED(st))
+      break;
+    pt_getregs(pid, &r);
+    if (r.r_rip == 0) {
+      ret = r.r_rax;
+      break;
+    }
+    say("call_in_game: stop with signal %d at 0x%lx, continuing", WSTOPSIG(st), (long)r.r_rip);
+  }
+  pt_setregs(pid, &bak);
+  return ret;
+}
+
+/* ---- loading ---- */
+static int load_agent(pid_t pid) {
+  const Elf64_Ehdr *eh = (const Elf64_Ehdr *)agent_elf;
+  const Elf64_Phdr *ph = (const Elf64_Phdr *)(agent_elf + eh->e_phoff);
+  const Elf64_Shdr *sh = (const Elf64_Shdr *)(agent_elf + eh->e_shoff);
+  uint64_t lo = ~0ull, hi = 0;
+  for (int i = 0; i < eh->e_phnum; i++) {
+    if (ph[i].p_type != PT_LOAD)
+      continue;
+    if (ph[i].p_vaddr < lo)
+      lo = ph[i].p_vaddr;
+    if (ph[i].p_vaddr + ph[i].p_memsz > hi)
+      hi = ph[i].p_vaddr + ph[i].p_memsz;
+  }
+  lo &= ~(uint64_t)(PAGE - 1);
+  g_size = (hi - lo + PAGE - 1) & ~(uint64_t)(PAGE - 1);
+  g_mirror = calloc(1, g_size);
+  if (!g_mirror)
+    return -1;
+  intptr_t base = pt_mmap(pid, 0, g_size, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+  if (base == -1 || base == 0) {
+    pt_perror(pid, "pt_mmap");
+    return -1;
+  }
+  g_base = base;
+  say("agent: %zu bytes at 0x%lx in pid %d", g_size, (long)g_base, pid);
+  for (int i = 0; i < eh->e_phnum; i++)
+    if (ph[i].p_type == PT_LOAD && ph[i].p_filesz)
+      memcpy(g_mirror + ph[i].p_vaddr - lo, agent_elf + ph[i].p_offset, ph[i].p_filesz);
+  int nrel = 0;
+  for (int i = 0; i < eh->e_shnum; i++) {
+    if (sh[i].sh_type != SHT_RELA)
+      continue;
+    const Elf64_Rela *r = (const Elf64_Rela *)(agent_elf + sh[i].sh_offset);
+    for (size_t j = 0; j < sh[i].sh_size / sizeof *r; j++) {
+      if (ELF64_R_TYPE(r[j].r_info) != R_X86_64_RELATIVE) {
+        say("agent: unsupported relocation type %lu", (unsigned long)ELF64_R_TYPE(r[j].r_info));
+        return -1;
+      }
+      *(uint64_t *)(g_mirror + r[j].r_offset - lo) = g_base + r[j].r_addend;
+      nrel++;
+    }
+  }
+  /* astro_hdr from the symbol table */
+  uint64_t hdr_va = 0;
+  for (int i = 0; i < eh->e_shnum && !hdr_va; i++) {
+    if (sh[i].sh_type != SHT_SYMTAB)
+      continue;
+    const Elf64_Sym *sy = (const Elf64_Sym *)(agent_elf + sh[i].sh_offset);
+    const char *str = (const char *)(agent_elf + sh[sh[i].sh_link].sh_offset);
+    for (size_t j = 0; j < sh[i].sh_size / sizeof *sy; j++)
+      if (strcmp(str + sy[j].st_name, "astro_hdr") == 0)
+        hdr_va = sy[j].st_value;
+  }
+  struct a_header *hdr = (struct a_header *)(g_mirror + hdr_va - lo);
+  g_hdroff = hdr_va - lo;
+  if (!hdr_va || hdr->magic != AGENT_MAGIC) {
+    say("agent: no header");
+    return -1;
+  }
+  say("agent: %d relocations, header at +0x%lx, %u imports", nrel, (long)hdr_va, hdr->nimports);
+  FILE *ipd = fopen(OUT_DIR "/ipd", "r");
+  if (ipd) {
+    unsigned um = 0;
+    if (fscanf(ipd, "%u", &um) == 1 && um >= 50000 && um <= 80000)
+      hdr->ipd_um = um;
+    fclose(ipd);
+  }
+  if (hdr->gcn && g_gcn.magic == GCN_MAGIC) {
+    uint32_t *dst = (uint32_t *)G2M(hdr->gcn);
+    dst[0] = g_gcn.magic, dst[1] = g_gcn.dwords, dst[2] = g_gcn.rsrc1_vgprs,
+    dst[3] = g_gcn.rsrc1_sgprs;
+    memcpy(dst + 4, g_gcn_code, g_gcn.dwords * 4);
+  }
+
+  /* imports */
+  struct a_import *imp = (struct a_import *)G2M(hdr->imports);
+  int bad = 0, late = 0;
+  for (uint32_t i = 0; i < hdr->nimports; i++) {
+    const char *mod = (const char *)G2M(imp[i].module);
+    const char *nid = (const char *)G2M(imp[i].nid);
+    uint32_t h;
+    uint64_t addr = 0;
+    if (kernel_dynlib_handle(pid, mod, &h) != 0) {
+      late++; /* a PS5 library the agent loads later (CMD_RESOLVE) */
+    } else if (!(addr = kernel_dynlib_resolve(pid, h, nid))) {
+      say("agent: import %s %s not found", mod, nid);
+      bad++;
+    }
+    *(uint64_t *)G2M(imp[i].slot) = addr;
+  }
+
+  /* hooks */
+  if (read_eboot_imports(pid) != 0) {
+    say("agent: can't read the eboot's imports");
+    return -1;
+  }
+  struct a_hook *hk = (struct a_hook *)G2M(hdr->hooks);
+  int nhooks = 0, nfound = 0;
+  for (; hk[nhooks].nid; nhooks++) {
+    const char *nid = (const char *)G2M(hk[nhooks].nid);
+    uint64_t slot = slot_of(nid);
+    hk[nhooks].slot = slot;
+    if (!slot) {
+      say("agent: hook %s: not imported by the game", nid);
+      continue;
+    }
+    uint64_t cur = 0;
+    pt_copyout(pid, slot, &cur, 8);
+    *(uint64_t *)G2M(hk[nhooks].orig) = cur;
+    nfound++;
+  }
+  say("agent: %d of %d hooks found in %d import slots; %d imports missing, %d resolved later",
+      nfound, nhooks, g_nslots, bad, late);
+
+  /* copy in, protect, patch */
+  if (pt_copyin(pid, g_mirror, g_base, g_size) != 0) {
+    say("agent: copyin failed");
+    return -1;
+  }
+  /* Same order as hbldr's elfldr: kernel_mprotect sets a whole VM map entry, so every
+   * segment is (re)protected in turn, and pt_mprotect on the others splits the entry. */
+  for (int i = 0; i < eh->e_phnum; i++) {
+    if (ph[i].p_type != PT_LOAD || ph[i].p_memsz == 0)
+      continue;
+    uint64_t a = (g_base + ph[i].p_vaddr - lo) & ~(uint64_t)(PAGE - 1);
+    uint64_t e = (g_base + ph[i].p_vaddr - lo + ph[i].p_memsz + PAGE - 1) & ~(uint64_t)(PAGE - 1);
+    int prot = ((ph[i].p_flags & PF_R) ? PROT_READ : 0) | ((ph[i].p_flags & PF_W) ? PROT_WRITE : 0) |
+               ((ph[i].p_flags & PF_X) ? PROT_EXEC : 0);
+    int r = (ph[i].p_flags & PF_X) ? kernel_mprotect(pid, a, e - a, prot)
+                                   : pt_mprotect(pid, a, e - a, prot);
+    if (r != 0) {
+      say("agent: protect 0x%lx-0x%lx 0x%x failed", (long)a, (long)e, prot);
+      return -1;
+    }
+  }
+  for (int i = 0; i < nhooks; i++) {
+    if (!hk[i].slot)
+      continue;
+    if (pt_copyin(pid, &hk[i].hook, hk[i].slot, 8) != 0)
+      say("agent: patching slot 0x%lx failed", (long)hk[i].slot);
+  }
+  if (hdr->boot) {
+    long r = call_in_game(pid, hdr->boot, 0);
+    say("agent: boot() -> %ld", r);
+  }
+  return 0;
+}
+
+/* Resolve every import slot that is still zero (modules the agent loaded itself). */
+static int resolve_missing(pid_t pid) {
+  struct a_header *hdr = NULL;
+  for (uint64_t off = 0; off + sizeof *hdr <= g_size; off += 8)
+    if (*(uint64_t *)(g_mirror + off) == AGENT_MAGIC) {
+      hdr = (struct a_header *)(g_mirror + off);
+      break;
+    }
+  if (!hdr)
+    return -1;
+  struct a_import *imp = (struct a_import *)G2M(hdr->imports);
+  int n = 0;
+  for (uint32_t i = 0; i < hdr->nimports; i++) {
+    uint64_t cur = 0;
+    kernel_proc_copyout(pid, imp[i].slot, &cur, 8);
+    if (cur)
+      continue;
+    const char *mod = (const char *)G2M(imp[i].module);
+    const char *nid = (const char *)G2M(imp[i].nid);
+    uint32_t h;
+    uint64_t addr = 0;
+    if (kernel_dynlib_handle(pid, mod, &h) == 0)
+      addr = kernel_dynlib_resolve(pid, h, nid);
+    if (!addr) {
+      say("late import %s %s not found", mod, nid);
+      continue;
+    }
+    kernel_proc_copyin(pid, &addr, imp[i].slot, 8);
+    n++;
+  }
+  return n;
+}
+
+/* ---- imports of the modules the agent loaded ---- */
+static int stub_unbound(pid_t pid, const uint64_t handles[4], uint64_t stub) {
+  intptr_t proc = kernel_get_proc(pid);
+  uint64_t obj = 0;
+  int patched = 0;
+  kernel_copyout(proc + 0x3e8, &obj, 8);
+  for (int n = 0; obj && n < 400; n++) {
+    uint8_t o[0x180];
+    if (kernel_copyout(obj, o, sizeof o) != 0)
+      break;
+    uint64_t next = *(uint64_t *)&o[0], handle = *(uint64_t *)&o[0x28],
+             mapbase = *(uint64_t *)&o[0x30], dynsec = *(uint64_t *)&o[0x148];
+    int want = 0;
+    for (int i = 0; i < 4; i++)
+      want |= handles[i] && handles[i] == handle;
+    uint64_t s[0x60 / 8];
+    if (want && (dynsec >> 48) == 0xffff && kernel_copyout(dynsec, s, sizeof s) == 0) {
+      uint64_t symsz = s[6], strsz = s[8], jmpsz = s[10];
+      uint8_t *sym = malloc(symsz), *str = malloc(strsz + 1), *jr = malloc(jmpsz);
+      if (sym && str && jr && !kernel_copyout(s[5], sym, symsz) &&
+          !kernel_copyout(s[7], str, strsz) && !kernel_copyout(s[9], jr, jmpsz)) {
+        str[strsz] = 0;
+        for (uint64_t k = 0; k + 24 <= jmpsz; k += 24) {
+          uint64_t off = *(uint64_t *)(jr + k), info = *(uint64_t *)(jr + k + 8), cur = 0;
+          uint64_t slot = mapbase + off;
+          if (kernel_proc_copyout(pid, slot, &cur, 8) != 0)
+            continue;
+          if (cur >= 0x10000 && (cur >> 47) == 0)
+            continue;
+          const char *name = (const char *)str + *(uint32_t *)(sym + (info >> 32) * 24);
+          kernel_proc_copyin(pid, &stub, slot, 8);
+          if (patched++ < 40)
+            say("stub: module %lu import %s (was 0x%lx)", (unsigned long)handle, name,
+                (unsigned long)cur);
+        }
+      }
+      free(sym);
+      free(str);
+      free(jr);
+    }
+    obj = next;
+  }
+  return patched;
+}
+
+/* Point module `handle`'s import slot(s) for `nid` at `value`. */
+static int override_import(pid_t pid, uint64_t handle, const char *nid, uint64_t value) {
+  intptr_t proc = kernel_get_proc(pid);
+  uint64_t obj = 0;
+  int patched = 0;
+  kernel_copyout(proc + 0x3e8, &obj, 8);
+  for (int n = 0; obj && n < 400; n++) {
+    uint8_t o[0x180];
+    if (kernel_copyout(obj, o, sizeof o) != 0)
+      break;
+    uint64_t next = *(uint64_t *)&o[0], dynsec = *(uint64_t *)&o[0x148];
+    uint64_t s[0x60 / 8];
+    if (*(uint64_t *)&o[0x28] == handle && (dynsec >> 48) == 0xffff &&
+        kernel_copyout(dynsec, s, sizeof s) == 0) {
+      uint64_t mapbase = *(uint64_t *)&o[0x30], symsz = s[6], strsz = s[8], jmpsz = s[10];
+      uint8_t *sym = malloc(symsz), *str = malloc(strsz + 1), *jr = malloc(jmpsz);
+      if (sym && str && jr && !kernel_copyout(s[5], sym, symsz) &&
+          !kernel_copyout(s[7], str, strsz) && !kernel_copyout(s[9], jr, jmpsz)) {
+        str[strsz] = 0;
+        size_t nl = strlen(nid);
+        for (uint64_t k = 0; k + 24 <= jmpsz; k += 24) {
+          uint64_t off = *(uint64_t *)(jr + k), info = *(uint64_t *)(jr + k + 8);
+          const char *name = (const char *)str + *(uint32_t *)(sym + (info >> 32) * 24);
+          if (strncmp(name, nid, nl) != 0 || (name[nl] && name[nl] != '#'))
+            continue;
+          kernel_proc_copyin(pid, &value, mapbase + off, 8);
+          patched++;
+        }
+      }
+      free(sym);
+      free(str);
+      free(jr);
+    }
+    obj = next;
+  }
+  say("override: module %lu import %s -> 0x%lx (%d slots)", (unsigned long)handle, nid,
+      (unsigned long)value, patched);
+  return patched;
+}
+
+static struct a_header *mirror_header(void) {
+  for (uint64_t off = 0; off + sizeof(struct a_header) <= g_size; off += 8)
+    if (*(uint64_t *)(g_mirror + off) == AGENT_MAGIC)
+      return (struct a_header *)(g_mirror + off);
+  return NULL;
+}
+
+/* Re-point slots that something re-bound (a module load). */
+static void repatch(pid_t pid) {
+  struct a_header *hdr = NULL;
+  /* the header address in the mirror never moves */
+  for (uint64_t off = 0; off + sizeof *hdr <= g_size; off += 8) {
+    if (*(uint64_t *)(g_mirror + off) == AGENT_MAGIC) {
+      hdr = (struct a_header *)(g_mirror + off);
+      break;
+    }
+  }
+  if (!hdr)
+    return;
+  struct a_hook *hk = (struct a_hook *)G2M(hdr->hooks);
+  for (int i = 0; hk[i].nid; i++) {
+    if (!hk[i].slot)
+      continue;
+    uint64_t cur = 0;
+    if (kernel_proc_copyout(pid, hk[i].slot, &cur, 8) != 0 || cur == hk[i].hook)
+      continue;
+    /* keep the newly bound function as the original (orig is a game address) */
+    kernel_proc_copyin(pid, &cur, hk[i].orig, 8);
+    *(uint64_t *)G2M(hk[i].orig) = cur;
+    kernel_proc_copyin(pid, &hk[i].hook, hk[i].slot, 8);
+    say("repatched %s (was 0x%lx)", (const char *)G2M(hk[i].nid), (long)cur);
+  }
+}
+
+/* ---- one instance at a time: a newer injector asks the running one to leave ---- */
+#define CTL_PORT 9087
+static int g_ctl = -1;
+
+static int ctl_open(void) {
+  struct sockaddr_in a;
+  memset(&a, 0, sizeof a);
+  a.sin_family = AF_INET;
+  a.sin_port = htons(CTL_PORT);
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  for (int i = 0; i < 100; i++) {
+    int s = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    if (bind(s, (struct sockaddr *)&a, sizeof a) == 0 && listen(s, 4) == 0) {
+      fcntl(s, F_SETFL, O_NONBLOCK);
+      return s;
+    }
+    close(s);
+    if (i == 0) { /* an older injector holds the port: ask it to quit */
+      int c = socket(AF_INET, SOCK_STREAM, 0);
+      if (connect(c, (struct sockaddr *)&a, sizeof a) == 0)
+        write(c, "quit\n", 5);
+      close(c);
+    }
+    usleep(100000);
+  }
+  return -1;
+}
+
+/* A newer injector wants the console: only asked where leaving is safe (not ptrace-attached). */
+static int ctl_quit_requested(void) {
+  if (g_ctl < 0)
+    return 0;
+  int c = accept(g_ctl, NULL, NULL);
+  if (c < 0)
+    return 0;
+  close(c);
+  return 1;
+}
+
+static const uint8_t k_recentre_100[9] = {0x40, 0x0f, 0xb6, 0xc6, 0xff, 0xc0, 0x89, 0x07, 0xc3};
+
+/* Astro Bot 1.00: an eboot.bin whose image holds the tracking manager's SetRecentre code at
+ * offset 0xc48320 (AstroQuest's build check). Nothing else of the game is needed yet, so this
+ * matches from the first instructions on, before the game can open its setup dialog. */
+static pid_t find_astro(pid_t skip) {
+  int mib[4] = {1, 14, 8, 0};
+  size_t size = 0;
+  pid_t found = -1;
+  if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0)
+    return -1;
+  uint8_t *buf = malloc(size);
+  if (!buf || sysctl(mib, 4, buf, &size, NULL, 0) != 0) {
+    free(buf);
+    return -1;
+  }
+  for (uint8_t *p = buf; p < buf + size;) {
+    int structsize = *(int *)p;
+    pid_t pid = *(pid_t *)&p[72];
+    const char *name = (const char *)&p[447];
+    if (structsize <= 0)
+      break;
+    p += structsize;
+    uint8_t code[9];
+    if (pid != skip && strcmp(name, "eboot.bin") == 0 &&
+        kernel_proc_copyout(pid, EBOOT_BASE + 0xc48320, code, sizeof code) == 0 &&
+        memcmp(code, k_recentre_100, sizeof code) == 0)
+      found = pid;
+  }
+  free(buf);
+  return found;
+}
+
+int sceKernelGetAppInfo(int pid, void *info);
+
+/* The system's AV control service lets an app switch the output to VR only when its app info
+ * carries attribute3 bit 0x400 (PS VR2), which a PS4 title never has. The kernel keeps the app
+ * info in the process record (proc+0x460 on FW 13.60): it is found by its contents and the bit
+ * is set there, so the service sees a PS VR2 app. */
+static void mark_vr2_app(pid_t pid) {
+  uint8_t info[0x80];
+  static uint8_t pr[0x1000];
+  memset(info, 0, sizeof info);
+  if (sceKernelGetAppInfo(pid, info) != 0) {
+    say("appinfo: GetAppInfo failed");
+    return;
+  }
+  intptr_t proc = kernel_get_proc(pid);
+  if (!proc || kernel_copyout(proc, pr, sizeof pr) != 0)
+    return;
+  int at = -1, hits = 0;
+  for (int off = 0x20; off + 0x30 <= (int)sizeof pr; off += 4)
+    if (!memcmp(pr + off, info + 0x20, 0x30))
+      at = off - 0x20, hits++;
+  if (hits != 1) {
+    say("appinfo: %d matches in the process record, not marked", hits);
+    return;
+  }
+  uint32_t attr3 = *(uint32_t *)(pr + at + 0x4c), want = attr3 | 0x400;
+  if (want != attr3)
+    kernel_copyin(&want, proc + at + 0x4c, 4);
+  memset(info, 0, sizeof info);
+  sceKernelGetAppInfo(pid, info);
+  say("appinfo: at proc+0x%x, attribute3 0x%x -> 0x%x", at, attr3, *(uint32_t *)(info + 0x4c));
+}
+
+static int game_alive(pid_t pid, intptr_t proc) {
+  return kill(pid, 0) == 0 && kernel_get_proc(pid) == proc;
+}
+
+/* The AV control service (SceSysAvControl.elf, FW 13.60, image at VA 0x400000) refuses the PS VR2
+ * output for a PS4 (BC) title in two places. Both are patched while Astro Bot runs and restored
+ * when the game ends or this injector exits.
+ * 1. Its layout handler rejects the VR layout ("param.json does not have flags") by one branch,
+ *    `je 0x41749e` at 0x41739b: replaced by a 6-byte NOP so it falls through to the accept path.
+ * 2. checkVideoModeForChangeOutput (0x431e70) then refuses the VR video mode (res 0xe1ffffff,
+ *    2040p 119.88 Hz) against the app's capability flags (AvManager:5387, 0x802a000e). After its
+ *    "is this mode valid at all" check, `xor eax,eax; jmp 0x431f64` at 0x431ed8 returns 0. */
+struct av_site {
+  uint64_t va;
+  uint8_t len;
+  uint8_t orig[8], patch[8];
+};
+static const struct av_site k_av_sites[] = {
+    {0x41739b, 6, {0x0f, 0x84, 0xfd, 0x00, 0x00, 0x00}, {0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00}},
+    {0x431ed8, 7, {0x4c, 0x89, 0xe7, 0x4c, 0x89, 0xfe, 0xe8}, {0x31, 0xc0, 0xe9, 0x85, 0x00, 0x00, 0x00}},
+};
+#define AV_NSITES (sizeof k_av_sites / sizeof k_av_sites[0])
+static pid_t g_av_pid = -1;
+static int g_av_patched;
+
+static pid_t find_proc(const char *name) {
+  int mib[4] = {1, 14, 8, 0};
+  size_t size = 0;
+  pid_t found = -1;
+  if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0)
+    return -1;
+  uint8_t *buf = malloc(size);
+  if (!buf || sysctl(mib, 4, buf, &size, NULL, 0) != 0) {
+    free(buf);
+    return -1;
+  }
+  for (uint8_t *p = buf; p < buf + size;) {
+    int structsize = *(int *)p;
+    pid_t pid = *(pid_t *)&p[72];
+    const char *n = (const char *)&p[447];
+    if (structsize <= 0)
+      break;
+    p += structsize;
+    if (strcmp(n, name) == 0)
+      found = pid;
+  }
+  free(buf);
+  return found;
+}
+
+static void patch_av_service(void) {
+  if (g_av_patched)
+    return;
+  g_av_pid = find_proc("SceSysAvControl.elf");
+  if (g_av_pid < 0) {
+    say("avservice: not found");
+    return;
+  }
+  /* all sites must hold the expected bytes (or our patch, after a crash) before any is written */
+  for (unsigned i = 0; i < AV_NSITES; i++) {
+    const struct av_site *t = &k_av_sites[i];
+    uint8_t cur[8];
+    if (kernel_proc_copyout(g_av_pid, t->va, cur, t->len) != 0) {
+      say("avservice: read 0x%lx failed", (unsigned long)t->va);
+      return;
+    }
+    if (memcmp(cur, t->orig, t->len) != 0 && memcmp(cur, t->patch, t->len) != 0) {
+      say("avservice: 0x%lx holds unexpected bytes (%02x %02x %02x ...) - not patching",
+          (unsigned long)t->va, cur[0], cur[1], cur[2]);
+      return;
+    }
+  }
+  for (unsigned i = 0; i < AV_NSITES; i++)
+    kernel_proc_copyin(g_av_pid, k_av_sites[i].patch, k_av_sites[i].va, k_av_sites[i].len);
+  g_av_patched = 1;
+  say("avservice: pid %d VR layout and output-mode gates opened", g_av_pid);
+}
+
+static void restore_av_service(void) {
+  if (!g_av_patched || g_av_pid < 0)
+    return;
+  if (kill(g_av_pid, 0) != 0) {
+    g_av_patched = 0;
+    return;
+  }
+  for (unsigned i = 0; i < AV_NSITES; i++)
+    kernel_proc_copyin(g_av_pid, k_av_sites[i].orig, k_av_sites[i].va, k_av_sites[i].len);
+  say("avservice: gates restored");
+  g_av_patched = 0;
+}
+
+static void reset_game_state(void) {
+  free(g_mirror);
+  g_mirror = NULL;
+  free(g_slots);
+  g_slots = NULL;
+  g_nslots = 0;
+  g_base = g_size = g_hdroff = 0;
+  pt_tid = 0;
+}
+
+/* ---- when no thread is in game code: traps ----
+ * Once the game has opened the PS VR setup dialog (if the agent wasn't in yet), its threads wait
+ * in system calls and an attach doesn't catch one in game code. The eboot's import slots of
+ * functions the game calls every frame, and of its first PS VR calls, are then pointed at
+ * unmapped addresses and the game runs on: the first such call faults on its trap, which stops
+ * that thread in user mode at a call boundary in game code, as the agent's mapping and boot
+ * call need. Then every slot is put back, and each thread at a trap goes on to what its slot
+ * now holds (the agent's hook, or the original function). */
+static void move_off_traps(pid_t pid, const uint64_t *slot, const uint64_t *orig) {
+  lwpid_t lwps[512];
+  int n = pt_lwps(pid, lwps, 512);
+  pid_t keep = pt_tid;
+  for (int i = 0; i < n; i++) {
+    struct reg r;
+    int k;
+    pt_tid = lwps[i];
+    if (pt_getregs(pid, &r) == 0 && (k = trap_index(r.r_rip)) >= 0 && slot[k]) {
+      r.r_rip = orig[k];
+      pt_setregs(pid, &r);
+    }
+  }
+  pt_tid = keep;
+}
+
+/* A thread that took a trap at the same time as the one that fired still has its SIGSEGV
+ * queued; delivered after the detach, it would kill the game (rel4: the fault address a trap,
+ * the thread long since moved on). Let the game run traced for a moment and drop every fault on
+ * a trap page; other signals go through. Returns with the game stopped, ready to detach. */
+static void drop_trap_faults(pid_t pid, const uint64_t *slot, const uint64_t *orig) {
+  int pass = 0, stopping = 0;
+  for (int round = 0; round < 64; round++) {
+    pt_tid = 0;
+    if (pt_continue(pid, pass) != 0)
+      return;
+    pass = 0;
+    int st = 0;
+    pid_t w = 0;
+    for (int t = 0; !stopping && t < 200 && (w = waitpid(pid, &st, WNOHANG)) == 0; t++)
+      usleep(1000);
+    if (w == 0) { /* quiet for 200 ms: stop it to detach */
+      kill(pid, SIGSTOP);
+      stopping = 1;
+      w = waitpid(pid, &st, 0);
+    }
+    if (w != pid || !WIFSTOPPED(st))
+      return;
+    int sig = WSTOPSIG(st);
+    uint64_t addr = 0;
+    if (sig == SIGSEGV && pt_event_siginfo(pid, &addr) == SIGSEGV && trap_index(addr) >= 0) {
+      say("trap: dropped a queued fault on the %s trap", k_trap_nids[trap_index(addr)]);
+      move_off_traps(pid, slot, orig);
+      continue;
+    }
+    if (sig == SIGSTOP) {
+      if (stopping)
+        return;
+      continue; /* the system's own stops */
+    }
+    pass = sig;
+  }
+}
+
+/* The game is attached and stopped. 0 = agent loaded, -1 = no trap fired in 20 s or the load
+ * failed, -3 = the game ended. Leaves the game stopped (unless it ended). */
+static int inject_by_trap(pid_t pid) {
+  uint64_t slot[NTRAPS], orig[NTRAPS];
+  int armed = 0;
+  for (unsigned i = 0; i < NTRAPS; i++) {
+    uint64_t trap = TRAP_BASE + i * 0x1000;
+    slot[i] = slot_of(k_trap_nids[i]);
+    orig[i] = 0;
+    if (!slot[i] || pt_copyout(pid, slot[i], &orig[i], 8) != 0 ||
+        pt_copyin(pid, &trap, slot[i], 8) != 0) {
+      slot[i] = 0;
+      continue;
+    }
+    armed++;
+  }
+  say("trap: no thread in game code, %d import slots armed", armed);
+  int sig = 0, hit = -1, st = 0;
+  for (int waited = 0; hit < 0;) {
+    pt_tid = 0;
+    if (pt_continue(pid, sig) != 0)
+      break;
+    pid_t w = 0;
+    for (; waited < 20000 && (w = waitpid(pid, &st, WNOHANG)) == 0; waited++)
+      usleep(1000);
+    if (w == 0) { /* nothing fired: stop the game again to put the slots back */
+      say("trap: nothing fired in 20 s");
+      kill(pid, SIGSTOP);
+      waitpid(pid, &st, 0);
+      break;
+    }
+    if (w != pid || !WIFSTOPPED(st)) {
+      say("trap: game ended (status 0x%x)", st);
+      return -3;
+    }
+    sig = WSTOPSIG(st);
+    pt_tid = pt_event_lwp(pid);
+    struct reg r;
+    if (pt_tid > 0 && pt_getregs(pid, &r) == 0 && (hit = trap_index(r.r_rip)) >= 0) {
+      say("trap: thread %d called %s", pt_tid, k_trap_nids[hit]);
+      break;
+    }
+    if (sig == SIGSTOP) /* the system's own stops while the game starts */
+      sig = 0;
+  }
+  for (unsigned i = 0; i < NTRAPS; i++)
+    if (slot[i])
+      pt_copyin(pid, &orig[i], slot[i], 8);
+  /* Every thread at a trap goes on to the real function before anything runs: left there, one
+   * the agent's boot call lets run would fault again and again. */
+  move_off_traps(pid, slot, orig);
+  int rc = hit >= 0 ? load_agent(pid) : -1;
+  move_off_traps(pid, slot, orig);
+  drop_trap_faults(pid, slot, orig);
+  pt_tid = 0;
+  return rc;
+}
+
+/* Attach, stop the game on a thread that is
+ * running game code, map the agent, hook. The register work must happen on a thread in game
+ * code, not one blocked in a syscall: the kernel's restart path would overwrite what we set. */
+static int inject(pid_t pid) {
+  if (read_eboot_imports(pid) != 0) {
+    say("can't read the eboot's imports");
+    return -1;
+  }
+  int idle = 0;
+  for (int tries = 0; tries < 6000; tries++) {
+    int st = 0;
+    /* short stop waits: while the setup dialog is up most threads sit in syscalls, and a quick
+     * retry catches one passing through game code sooner than a long wait does */
+    int a = pt_attach_timed(pid, 300, &st);
+    if (a == -1) { /* not attachable yet (exec in progress) */
+      usleep(5000);
+      continue;
+    }
+    if (a == -2) { /* attached but never stopped (parked in a syscall for the dialog): let go
+                    * and retry a fresh attach rather than spinning on the wait forever */
+      pt_detach(pid, 0);
+      if (tries % 50 == 49)
+        say("attach: game %d not stopping, retrying (try %d)", pid, tries);
+      usleep(20000);
+      continue;
+    }
+    if (a == -3) {
+      say("attach: game %d ended (status 0x%x)", pid, st);
+      return -1;
+    }
+    lwpid_t lwps[512];
+    int n = pt_lwps(pid, lwps, 512);
+    for (int i = 0; i < n; i++) {
+      struct reg r;
+      pt_tid = lwps[i];
+      if (pt_getregs(pid, &r) == 0 && r.r_rip >= EBOOT_BASE && r.r_rip < 0x1a60000) {
+        say("using thread %d (rip 0x%lx) of %d, try %d", lwps[i], (long)r.r_rip, n, tries);
+        int rc = load_agent(pid);
+        pt_detach(pid, 0);
+        pt_tid = 0;
+        return rc;
+      }
+    }
+    pt_tid = 0;
+    if (++idle >= 5) { /* stopped five times with every thread in a system call */
+      int rc = inject_by_trap(pid);
+      if (rc == -3)
+        return -1;
+      pt_detach(pid, 0);
+      if (rc == 0)
+        return 0;
+      idle = 0;
+    } else {
+      pt_detach(pid, 0);
+    }
+    usleep(tries < 400 ? 2000 : 20000);
+  }
+  say("no thread in game code");
+  return -1;
+}
+
+/* Relay the agent's log and serve its requests until the game ends (0) or a newer injector
+ * asks this one to leave (1). */
+static int serve(pid_t pid, intptr_t proc, int adopted) {
+  uint64_t shared = mirror_header()->shared;
+  uint64_t rpos = 0;
+  if (adopted) /* the previous payload already relayed its log */
+    kernel_proc_copyout(pid, shared, &rpos, 8);
+  static char ring[LOG_SIZE];
+  for (int ticks = 0;; ticks++) {
+    struct a_shared_head sh;
+    if (!game_alive(pid, proc) || kernel_proc_copyout(pid, shared, &sh, sizeof sh) != 0) {
+      say("game gone");
+      return 0;
+    }
+    if (sh.log_wpos != rpos) {
+      if (sh.log_wpos - rpos > LOG_SIZE)
+        rpos = sh.log_wpos - LOG_SIZE;
+      uint64_t n = sh.log_wpos - rpos;
+      /* struct agent_shared: log[] follows the 0x40-byte head */
+      uint64_t start = rpos % LOG_SIZE, first = n < LOG_SIZE - start ? n : LOG_SIZE - start;
+      kernel_proc_copyout(pid, shared + 0x40 + start, ring, first);
+      if (n > first)
+        kernel_proc_copyout(pid, shared + 0x40, ring + first, n - first);
+      fwrite(ring, 1, n, stdout);
+      fflush(stdout);
+      if (g_logf) {
+        fwrite(ring, 1, n, g_logf);
+        fflush(g_logf);
+      }
+      rpos = sh.log_wpos;
+    }
+    if (sh.cmd >= 2 && sh.cmd <= 8 && sh.cmd_seq != sh.cmd_ack) {
+      if (sh.cmd == 2)
+        say("resolved %d late imports", resolve_missing(pid));
+      else if (sh.cmd == 5)
+        say("pointed %d unbound imports at the agent's stub",
+            stub_unbound(pid, sh.cmd_arg, mirror_header()->unbound_stub));
+      else if (sh.cmd == 7)
+        stage_lib(sh.cmd_arg[0], sh.cmd_arg[1]);
+      else if (sh.cmd == 8) {
+        FILE *f = fopen(OUT_DIR "/ipd", "w");
+        if (f) {
+          fprintf(f, "%u\n", (unsigned)sh.cmd_arg[0]);
+          fclose(f);
+        }
+      }
+      else if (sh.cmd == 6) {
+        char nid[16] = {0};
+        kernel_proc_copyout(pid, sh.cmd_arg[1], nid, 15);
+        override_import(pid, sh.cmd_arg[0], nid, sh.cmd_arg[2]);
+      }
+      kernel_proc_copyin(pid, &sh.cmd_seq, shared + offsetof(struct a_shared_head, cmd_ack), 4);
+    }
+    if (sh.repatch) {
+      uint32_t zero = 0;
+      repatch(pid);
+      kernel_proc_copyin(pid, &zero, shared + offsetof(struct a_shared_head, repatch), 4);
+    }
+    if (ticks % 25 == 24) {
+      repatch(pid); /* the loader may bind the game's imports after the hooks went in */
+      if (ctl_quit_requested()) {
+        say("a newer injector took over");
+        return 1;
+      }
+    }
+    usleep(sh.repatch ? 1000 : 20000);
+  }
+}
+
+/* Resident: waits for Astro Bot (launched from the home screen or anywhere else), puts the
+ * agent in as the game starts, serves it until the game ends, then waits for the next start. */
+int main(void) {
+  mkdir(OUT_DIR, 0777);
+  g_logf = fopen(OUT_DIR "/agent.log", "a");
+  if ((kernel_get_fw_version() >> 16) != 0x1360) {
+    say("firmware %x is not supported (13.60 only)", kernel_get_fw_version() >> 16);
+    return 1;
+  }
+  if (prepare(OUT_DIR) != 0 || load_gcn(OUT_DIR, &g_gcn, g_gcn_code, GCN_MAX_DWORDS) != 0) {
+    say("the PS VR2 libraries or the shader could not be built; see the lines above");
+    return 1;
+  }
+  g_ctl = ctl_open();
+  say("resident, agent %ld bytes%s", (long)(agent_elf_end - agent_elf),
+      g_ctl < 0 ? " (control port busy)" : "");
+  pid_t done = -1;
+  for (;;) {
+    pid_t pid = find_astro(done);
+    if (pid < 0) {
+      if (ctl_quit_requested()) {
+        say("a newer injector took over");
+        return 0;
+      }
+      usleep(5000);
+      continue;
+    }
+    intptr_t proc = kernel_get_proc(pid);
+    if (g_logf)
+      fclose(g_logf);
+    g_logf = fopen(OUT_DIR "/agent.log", "a");
+    say("game pid %d (Astro Bot 1.00)", pid);
+    int adopted = adopt_agent(pid) == 0;
+    if (!adopted) {
+      mark_vr2_app(pid);
+      /* The game opens its "Connect PS VR" setup dialog early and polls it from its main loop,
+       * so a thread passes through game code now and then; the agent's dialog hooks close it. */
+      if (inject(pid) != 0) {
+        say("load failed");
+        done = pid;
+        reset_game_state();
+        continue;
+      }
+      say("hooks live");
+      FILE *st = fopen(OUT_DIR "/agent_state", "w");
+      if (st) {
+        fprintf(st, "%d 0x%lx 0x%lx 0x%lx\n", pid, (long)g_base, (long)g_hdroff, (long)g_size);
+        fclose(st);
+      }
+    }
+    patch_av_service();
+    int quit = serve(pid, proc, adopted);
+    restore_av_service();
+    done = pid;
+    reset_game_state();
+    if (quit)
+      return 0;
+  }
+}

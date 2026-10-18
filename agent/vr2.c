@@ -1,0 +1,429 @@
+/* PS VR2 from inside the PS4 game: loads the PS5 VR stack (AgcDriver, Agc, Hmd2, VrTracker2),
+ * reads the head pose from VrTracker2, and hands every frame the game renders for PS VR (its two
+ * eye textures and the pose they were drawn for) to Hmd2's reprojection at 120 Hz.
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+#include "vr2.h"
+
+#define VR_QUEUE_FULL ((int)0x8A72001A)
+#define VR_MODE_120HZ 0x2000full
+
+struct layer_set {
+  void *layers;
+  u32 count, pad;
+};
+struct vo_buffer {
+  void *data, *metadata, *r0, *r1;
+};
+
+static int g_hmd = -1;
+static int g_vh = -1;
+
+/* ---------------------------------------------------------------- helpers */
+int vr2_override(int handle, const char *nid, void *fn) {
+  if (handle < 0)
+    return -1;
+  g_shared.cmd_arg[0] = (u64)handle;
+  g_shared.cmd_arg[1] = (u64)nid;
+  g_shared.cmd_arg[2] = (u64)fn;
+  return agent_request(CMD_OVERRIDE);
+}
+
+struct mod_info {
+  u64 size;
+  char name[256];
+  struct {
+    u64 addr;
+    u32 size;
+    s32 prot;
+  } seg[4];
+  u32 nseg;
+  u8 rest[0x160 - 0x14c];
+};
+
+int vr2_find_module(const char *name) {
+  static struct mod_info mi;
+  size_t n = strlen(name) + 1;
+  for (int h = 0; h < 2000; h++) {
+    memset(&mi, 0, sizeof mi);
+    mi.size = sizeof mi;
+    if (sceKernelGetModuleInfo(h, &mi) == 0 && !memcmp(mi.name, name, n))
+      return h;
+  }
+  return -1;
+}
+
+u64 vr2_module_base(int handle) {
+  static struct mod_info mi;
+  memset(&mi, 0, sizeof mi);
+  mi.size = sizeof mi;
+  return handle >= 0 && sceKernelGetModuleInfo(handle, &mi) == 0 ? mi.seg[0].addr : 0;
+}
+
+/* CPU and GPU readable and writable direct memory of one memory type */
+void *vr2_dalloc_type(size_t size, size_t align, int type) {
+  size = (size + 0xffff) & ~(size_t)0xffff;
+  if (align < 0x10000)
+    align = 0x10000;
+  s64 off = 0;
+  void *va = 0;
+  if (sceKernelAllocateDirectMemory(0, (s64)sceKernelGetDirectMemorySize(), size, align, type,
+                                    &off) != 0 ||
+      sceKernelMapDirectMemory(&va, size, 0x33, 0, off, align) != 0)
+    return 0;
+  memset(va, 0, size);
+  return va;
+}
+
+/* ... of the first type that is available */
+void *vr2_dalloc(size_t size, size_t align) {
+  static const int types[] = {0, 3, 10, 12};
+  for (unsigned t = 0; t < sizeof types / sizeof types[0]; t++) {
+    void *va = vr2_dalloc_type(size, align, types[t]);
+    if (va)
+      return va;
+  }
+  LOG("vr2: out of direct memory (0x%lx bytes)", size);
+  return 0;
+}
+
+/* ---------------------------------------------------------------- the PS5 libraries */
+/* They are PS5-only (ELF ABI version 2); the payload built version-3 fake-signed copies from this
+ * console's firmware. The injector copies each into the game's sandbox right before it loads
+ * and deletes it after (the sandbox has room for about 1.5 MB). */
+static int load_stack(void) {
+  static const char *const names[NLIBS] = {"libSceAgcDriver.sprx", "libSceAgc.sprx",
+                                           "libSceHmd2.sprx", "libSceVrTracker2.sprx"};
+  int h[NLIBS] = {-1, -1, -1, -1}, ok = 1;
+  char path[64];
+  for (int i = 0; i < NLIBS && ok; i++) {
+    g_shared.cmd_arg[0] = (u64)i;
+    g_shared.cmd_arg[1] = 0;
+    agent_request(CMD_STAGE);
+    agent_snprintf(path, sizeof path, "/astrobotvr2/%s", names[i]);
+    int res = 0;
+    h[i] = sceKernelLoadStartModule(path, 0, 0, 0, 0, &res);
+    LOG("vr2: load %s -> 0x%x (start 0x%x)", names[i], h[i], res);
+    ok = h[i] >= 0;
+    g_shared.cmd_arg[0] = (u64)i;
+    g_shared.cmd_arg[1] = 1;
+    agent_request(CMD_STAGE);
+  }
+  for (int i = 0; i < NLIBS; i++)
+    g_shared.cmd_arg[i] = h[i] >= 0 ? (u64)h[i] : 0;
+  agent_request(CMD_STUB);
+  if (!ok)
+    return -1;
+  ps5compat_install(h);
+  gen1_install(h);
+  agent_request(CMD_RESOLVE);
+  return sceHmd2Initialize && sceHmd2ReprojectionSetParam && sceVrTracker2GetResult &&
+                 sceVideoOutRegisterBuffers2
+             ? 0
+             : -1;
+}
+
+static int open_hmd(void) {
+  u8 init[16] = {0};
+  int rc = sceHmd2Initialize(init);
+  float fov[16];
+  memset(fov, 0, sizeof fov);
+  sceHmd2GetFieldOfViewWithoutHandle(fov);
+  g_hmd = sceHmd2Open(g_vr.user_id, 0, 0, 0);
+  u8 info[64];
+  memset(info, 0, sizeof info);
+  sceHmd2GetDeviceInformation(info);
+  LOG("vr2: Hmd2Initialize 0x%x, Hmd2Open 0x%x (status %u, worn %u, lens separation %u)", rc,
+      g_hmd, *(u32 *)info, info[20], info[21]);
+  /* The lenses are set to the player's eye distance, which the game should draw its eyes
+   * apart by. It asks once, before PS VR2 is up, so it is kept for the next start. */
+  if (info[21] >= 50 && info[21] <= 80 && (u32)(g_vr.ipd * 1000.0f + 0.5f) != info[21]) {
+    g_shared.cmd_arg[0] = (u64)info[21] * 1000;
+    agent_request(CMD_SAVE_IPD);
+    LOG("vr2: eye distance %u mm kept for the next start (this one draws at %f mm)", info[21],
+        g_vr.ipd * 1000.0f);
+  }
+  return g_hmd < 0 ? -1 : 0;
+}
+
+/* ---------------------------------------------------------------- output */
+static int output_init(void) {
+  struct size_align wb = sceHmd2ReprojectionQueryBufferSizeAlign();
+  struct size_align db = sceHmd2ReprojectionQueryDisplayBufferSizeAlign();
+  void *work = vr2_dalloc(wb.size, wb.align), *disp = vr2_dalloc(db.size, db.align);
+  if (!work || !disp)
+    return -1;
+  u8 rp[72];
+  memset(rp, 0, sizeof rp);
+  *(void **)(rp + 0x00) = work;
+  *(void **)(rp + 0x08) = disp;
+  /* the reprojection thread gets the game's own PS VR reprojection priority and CPUs (a PS4
+   * process may not use the cores a PS5 app would name) */
+  *(u32 *)(rp + 0x10) = g_vr.reproj_prio > 0 ? (u32)g_vr.reproj_prio : 256;
+  *(s32 *)(rp + 0x14) = g_vr.reproj_affinity ? (s32)g_vr.reproj_affinity : 0x30;
+  *(u32 *)(rp + 0x18) = 1;
+  int rc = sceHmd2ReprojectionInitialize(rp, 0);
+  LOG("vr2: ReprojectionInitialize -> 0x%x", rc);
+  if (rc != 0 || gen1_upload_shader() != 0)
+    return -1;
+  ps5compat_allow_vr_layout();
+  for (int tries = 0; tries < 30 && g_shared.cmd != CMD_QUIT; tries++) {
+    rc = sceHmd2ReprojectionEnableVrMode(VR_MODE_120HZ);
+    if (rc == 0)
+      break;
+    LOG("vr2: EnableVrMode -> 0x%x, retrying", rc);
+    sceKernelUsleep(2000000);
+  }
+  g_vh = sceVideoOutOpen(0xff, 32, 0, 0);
+  LOG("vr2: VR mode 0x%x, VR port 0x%x", rc, g_vh);
+  return g_vh < 0 ? -1 : 0;
+}
+
+/* ---------------------------------------------------------------- tracking */
+static volatile int g_tracker_ok;
+
+static int tracker_init(void) {
+  u32 qparam[8] = {0x20, 0}, qout[8] = {0};
+  if (sceVrTracker2QueryMemory(qparam, qout) != 0)
+    return -1;
+  void *twork = vr2_dalloc(qout[1], qout[2] > 0x10000 ? qout[2] : 0x10000);
+  if (!twork)
+    return -1;
+  const u64 mask = 0x30; /* CPUs 4 and 5, which a PS4 process may use */
+  u8 ip[0x48];
+  memset(ip, 0, sizeof ip);
+  *(u32 *)(ip + 0x00) = 0x48;
+  *(s32 *)(ip + 0x08) = 700;
+  *(s32 *)(ip + 0x0c) = 700;
+  *(u64 *)(ip + 0x10) = mask;
+  *(u64 *)(ip + 0x18) = mask;
+  *(void **)(ip + 0x20) = twork;
+  *(u32 *)(ip + 0x28) = qout[1];
+  *(u32 *)(ip + 0x2c) = qout[2];
+  int rc = sceVrTracker2Initialize(ip);
+  int rc2 = rc == 0 ? sceVrTracker2RegisterDevice(0, g_hmd) : -1;
+  LOG("vr2: VrTracker2 0x%x, headset 0x%x", rc, rc2);
+  if (rc != 0 || rc2 != 0)
+    return -1;
+  g_tracker_ok = 1;
+  return 0;
+}
+
+/* Head pose in VrTracker2 space at `time` (process time, us; 0 = now). Called by the game's
+ * tracker hook (vr.c) on game threads. */
+int vr2_head_pose(u64 time, float pos[3], float quat[4]) {
+  if (!g_tracker_ok)
+    return 0;
+  u8 gp[0x20], res[0x400] __attribute__((aligned(16)));
+  memset(gp, 0, sizeof gp);
+  *(u32 *)(gp + 0x00) = 0x20;
+  *(s32 *)(gp + 0x04) = g_hmd;
+  *(u64 *)(gp + 0x10) = time;
+  if (sceVrTracker2GetResult(gp, res) != 0)
+    return 0;
+  /* Right after registration the tracker answers with fixed default poses, not the head; a
+   * tracked head changes on every sample: wait for 8 changing samples in a row. */
+  static float prev[7];
+  static volatile u32 changes, live;
+  if (!live) {
+    float now[7];
+    memcpy(now, res + 0x60, 12);
+    memcpy(now + 3, res + 0x70, 16);
+    float d = 0;
+    for (int i = 0; i < 7; i++)
+      d += (now[i] - prev[i]) * (now[i] - prev[i]);
+    memcpy(prev, now, sizeof prev);
+    changes = d > 1e-12f ? changes + 1 : 0;
+    if (changes < 8)
+      return 0;
+    live = 1;
+    LOG("vr2: head tracking live");
+  }
+  memcpy(pos, res + 0x60, 12);
+  memcpy(quat, res + 0x70, 16);
+  return 1;
+}
+
+/* ---------------------------------------------------------------- the game's frames */
+#define NPAIRS 3
+static u8 g_layers[NPAIRS][0x130] __attribute__((aligned(16)));
+static struct layer_set g_sets[NPAIRS];
+static u64 g_pair_base[NPAIRS];
+
+static u64 tsharp_base(const u32 *t) { return ((u64)t[0] | ((u64)(t[1] & 0xff) << 32)) << 8; }
+
+/* The game draws into three fixed pairs of eye textures. They become the VR port's three
+ * buffers, with the game's own GCN descriptors (no copy, no detiling). */
+static int register_game_pairs(void) {
+  u32 seen = 0, last = g_vr.frame_w;
+  u64 deadline = sceKernelGetProcessTime() + 10000000;
+  while (seen < NPAIRS && sceKernelGetProcessTime() < deadline && g_shared.cmd != CMD_QUIT) {
+    u32 w = g_vr.frame_w;
+    if (w == last) {
+      sceKernelUsleep(2000);
+      continue;
+    }
+    last = w;
+    const struct vr_frame *f = &g_vr.frame[w & 3];
+    u64 b = tsharp_base(f->tsharp[0]);
+    int known = 0;
+    for (u32 i = 0; i < seen; i++)
+      known |= g_pair_base[i] == b;
+    if (known)
+      continue;
+    g_pair_base[seen] = b;
+    *(u32 *)g_layers[seen] = 0x10;
+    memcpy(g_layers[seen] + 0x04, f->tsharp[0], 32);
+    memcpy(g_layers[seen] + 0x24, f->tsharp[1], 32);
+    gen1_note_game_tsharp(f->tsharp[0]);
+    gen1_note_game_tsharp(f->tsharp[1]);
+    g_sets[seen].layers = g_layers[seen];
+    g_sets[seen].count = 1;
+    seen++;
+  }
+  if (seen < NPAIRS)
+    return -1;
+  const u32 *t = (const u32 *)(g_layers[0] + 4);
+  u32 w = (t[2] & 0x3fff) + 1, h = ((t[2] >> 14) & 0x3fff) + 1;
+  struct vo_buffer bufs[NPAIRS];
+  memset(bufs, 0, sizeof bufs);
+  for (int i = 0; i < NPAIRS; i++)
+    bufs[i].data = &g_sets[i];
+  u8 attr[80];
+  memset(attr, 0, sizeof attr);
+  sceVideoOutSetBufferAttribute2(attr, 0x8000000000000000ull, 0, w, h, 0, 0, 0);
+  int rc = sceVideoOutRegisterBuffers2(g_vh, 0, 0, bufs, NPAIRS, attr, 0x10, 0);
+  int c2 = sceHmd2ReprojectionSetRenderConfig(1, 0, 0); /* half rate: 60 fps -> 120 Hz */
+  LOG("vr2: eye textures %ux%u registered -> 0x%x, half rate 0x%x", w, h, rc, c2);
+  return rc;
+}
+
+static void game_loop(void) {
+  static u8 lp[0x148] __attribute__((aligned(16)));
+  struct {
+    void *layers;
+    s32 count, pad;
+    void *ext;
+  } param = {lp, 1, 0, 0};
+  u64 frame = 0;
+  u32 last = g_vr.frame_w, errors = 0;
+  LOG("vr2: game frames -> headset");
+  u64 next_mount = 0, settle_at = 0;
+  int mounted = -1;
+  while (g_shared.cmd != CMD_QUIT) {
+    /* PS VR2's attachment sensor: once the headset has been on for 2 s (strap done), the seat
+     * is where the player is. A game started with the headset off took its seat elsewhere. */
+    u64 now = sceKernelGetProcessTime();
+    if (now >= next_mount) {
+      u8 info[64];
+      memset(info, 0, sizeof info);
+      next_mount = now + 500000;
+      if (sceHmd2GetDeviceInformation(info) == 0 && (int)(info[20] != 0) != mounted) {
+        LOG("vr2: headset %s", mounted < 0 ? (info[20] ? "on" : "off")
+                                           : (info[20] ? "put on" : "taken off"));
+        settle_at = mounted == 0 && info[20] ? now + 2000000 : 0;
+        mounted = info[20] != 0;
+        g_vr.hmd_off = !mounted; /* the game pauses (hooks.c) */
+      }
+    }
+    static u64 audio_at;
+    if (!audio_at)
+      audio_at = now + 10000000;
+    else if (now >= audio_at && audio_at != 1) {
+      audio_at = 1;
+      hooks_log_audio();
+    }
+    if (settle_at && now >= settle_at) {
+      settle_at = 0;
+      vr_request_recenter("headset put on");
+    }
+    u32 w = g_vr.frame_w;
+    if (w == last) {
+      sceKernelUsleep(1000);
+      continue;
+    }
+    last = w;
+    struct vr_frame f = g_vr.frame[w & 3];
+    int b = -1;
+    for (int i = 0; i < NPAIRS; i++)
+      if (g_pair_base[i] == tsharp_base(f.tsharp[0]))
+        b = i;
+    if (b < 0)
+      continue; /* the game's black "paused" picture: the headset keeps the last frame */
+    frame++;
+    int rc = sceHmd2ReprojectionBeginFrame(frame);
+    for (int tries = 0; rc == VR_QUEUE_FULL && tries < 40; tries++) {
+      sceKernelUsleep(1000);
+      rc = sceHmd2ReprojectionBeginFrame(frame);
+    }
+    const u32 *t = f.tsharp[0];
+    u32 tw = (t[2] & 0x3fff) + 1, th = ((t[2] >> 14) & 0x3fff) + 1;
+    /* The game maps its FOV onto [0, k] of the texture (u = tan * scale + offset, scale =
+     * 1 / (out + in) at full resolution; k < 1 under dynamic resolution). */
+    const struct hmd_fov *fv = &g_vr.title_fov;
+    float kx = f.uv[0].scale_x * (fv->tan_out + fv->tan_in);
+    float ky = f.uv[0].scale_y * (fv->tan_top + fv->tan_bottom);
+    if (kx <= 0.0f || kx > 1.0f)
+      kx = 1.0f;
+    if (ky <= 0.0f || ky > 1.0f)
+      ky = 1.0f;
+    u32 vw = (u32)(tw * kx + 0.5f), vh = (u32)(th * ky + 0.5f);
+    float tl[4] = {fv->tan_out, fv->tan_in, fv->tan_top, fv->tan_bottom}; /* left, right, up, down */
+    float tr[4] = {fv->tan_in, fv->tan_out, fv->tan_top, fv->tan_bottom};
+    float pos[3], rot[4];
+    vr_game_to_tracker(&f.render_pose, pos, rot);
+    /* Hmd2's layer type 0x10, as Horizon Call of the Mountain fills it */
+    memset(lp, 0, sizeof lp);
+    u32 *u = (u32 *)lp;
+    u[0x00 / 4] = 0x10;
+    u[0x08 / 4] = tw, u[0x0c / 4] = th, u[0x10 / 4] = tw, u[0x14 / 4] = th;
+    u[0x18 / 4] = 0x92, u[0x1c / 4] = 0x00fff000, u[0x20 / 4] = 0x05500000; /* sampler */
+    u[0x28 / 4] = vw, u[0x2c / 4] = vh; /* left viewport size, offset (0, 0) */
+    u[0x38 / 4] = vw, u[0x3c / 4] = vh; /* right viewport size, offset (0, 0) */
+    memcpy(lp + 0x48, tl, 16);
+    memcpy(lp + 0x58, tr, 16);
+    memcpy(lp + 0x68, pos, 12);
+    memcpy(lp + 0x74, rot, 16);
+    *(u64 *)(lp + 0x88) = f.render_time;
+    *(u64 *)(lp + 0x90) = frame;
+    u[0x98 / 4] = 100;
+    u[0xa0 / 4] = vw, u[0xa4 / 4] = vh, u[0xa8 / 4] = vw, u[0xac / 4] = vh;
+    int r1 = sceHmd2ReprojectionSetParam((u32)b, frame, &param, 0);
+    int r2 = sceVideoOutSubmitFlip(g_vh, b, 2, (s64)frame);
+    if ((rc || r1 || r2) && errors++ < 20)
+      LOG("vr2: frame %lu: begin 0x%x, set 0x%x, flip 0x%x", frame, rc, r1, r2);
+  }
+  LOG("vr2: %lu frames; VR mode off -> 0x%x", frame, sceHmd2ReprojectionDisableVrMode());
+}
+
+static void *vr2_thread(void *arg) {
+  (void)arg;
+  ps5compat_mark_thread();
+  if (!g_gcn.dwords) {
+    LOG("vr2: no GCN reprojection shader (the payload could not build it)");
+    return 0;
+  }
+  if (load_stack() != 0 || open_hmd() != 0) {
+    LOG("vr2: the PS VR2 libraries could not be started");
+    return 0;
+  }
+  if (tracker_init() != 0)
+    LOG("vr2: no head tracking");
+  if (output_init() != 0 || register_game_pairs() != 0) {
+    LOG("vr2: the headset output could not be started");
+    return 0;
+  }
+  game_loop();
+  return 0;
+}
+
+void vr2_start(void) {
+  u8 attr[64], thr[16];
+  scePthreadAttrInit(attr);
+  scePthreadAttrSetstacksize(attr, 512 * 1024);
+  int rc = scePthreadCreate(thr, attr, vr2_thread, 0, "AstroBotVR2");
+  scePthreadAttrDestroy(attr);
+  if (rc)
+    LOG("agent: VR thread -> 0x%x", rc);
+  else
+    mirror_start();
+}

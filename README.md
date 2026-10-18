@@ -1,0 +1,173 @@
+# AstroBotVR2
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-Support_this_project-8466FF?style=for-the-badge&logo=buymeacoffee&logoColor=white)](https://buymeacoffee.com/theghostonline)
+
+Play **Astro Bot Rescue Mission** (the PS4 PS VR game) on **PlayStation VR2**,
+on a jailbroken PS5.
+
+The game itself is not modified. A payload hooks the running PS4 game, answers
+its PS VR calls, and sends the frames it renders to PS VR2 through the PS5's
+own VR system libraries, with full head tracking. The game renders at 60 fps
+and the headset reprojects it to 120 Hz, the same way the original ran on
+PS VR.
+
+> Homebrew. Not affiliated with or endorsed by Sony. You need your own copy of
+> the game; nothing from it is included here.
+
+## Status
+
+Working on my console from start to finish: menus, levels, head tracking and
+the controller.
+
+- Head tracking (rotation and position) from the PS VR2's own tracking,
+  including how fast your head moves, so headbutts land
+- 60 fps from the game, reprojected to 120 Hz in the headset, in step with
+  the headset's own refresh
+- The TV shows what the headset shows, like PS VR did
+- Taking the headset off pauses the game, putting it back on carries on
+- The PS VR2 field of view: the game is told the headset's real lens angles,
+  so the picture fills the view at the right scale
+- The controller: the game's in-world DualShock 4 follows your controller's
+  orientation (a DualSense works)
+- Eye distance from your PS VR2's lens setting (used from the second time you
+  start the game, since the game asks for it before the headset is up)
+- No PS VR, PS Camera or setup dialog needed: the game sees a connected PS VR
+
+Known limits:
+
+- Only **CUSA12392 version 1.00** (the EU release, as it comes on the disc
+  or without updates) is recognised. Other versions and regions are not
+  supported yet, and the payload simply waits if it doesn't find 1.00.
+- Only **firmware 13.60**.
+- The controller has no position tracking (PS VR used the light bar for that),
+  so it is held at a fixed spot in front of you and only its rotation is live.
+  You can move that spot (see Controls).
+- When the game shows its pause menu, the TV shows the headset view rather
+  than the 2D menu a PS4 put on the TV.
+
+## Requirements
+
+- A PS5 on firmware 13.60, jailbroken, with kstuff (the payload loads
+  fake-signed system libraries into the game) and an ELF payload loader
+  (Payload Manager, etaHEN or elfldr on port 9021)
+- Astro Bot Rescue Mission, CUSA12392 v1.00, installed
+- PS VR2, connected and set up
+
+## Install and play
+
+1. Send `astrobotvr2.elf` to your payload loader, or add it to your autoload
+   list. It stays running in the background and waits for the game. Sending
+   it after the game has started works too, even with the "connect PS VR"
+   message already on screen.
+2. The first time, it builds the PS VR2 libraries and the reprojection shader
+   from your own console's firmware into `/data/astrobotvr2`. This takes a few
+   seconds and only happens once.
+3. Put the headset on and start Astro Bot from the home screen.
+
+Your seat (where the game thinks you sit, and which way is forward) is set
+from where your head is when the game starts, and again when you put the
+headset on, on your first press of X, and whenever you hold OPTIONS for a
+second. So if the game was started with the headset off, it still lines up
+once you're wearing it. On the "fit roughly inside the silhouette" screen, sit
+still facing forward; if it doesn't go on by itself, hold OPTIONS.
+
+## Controls
+
+On top of the game's own controls (OPTIONS works as it did on a PS4 with
+PS VR, the rest comes from AstroQuest):
+
+- **Hold OPTIONS for a second**: reset the view. Where you sit and where you
+  look become the centre, and the controller counts as pointing straight
+  ahead again.
+- **First press of X**: takes your seat where you are (you've settled by then).
+
+With **L1 held** (the game doesn't use L1 while you play), these don't reach
+the game:
+
+- **Right stick left or right**: turn the view 30 degrees that way, for when
+  you can't turn round where you sit.
+- **D-pad**: move where the in-game controller hangs, 2 cm a press (up, down,
+  left, right). **Circle** brings it closer, **square** moves it further away.
+- **Triangle**: switch between your own spot and the standard one (17 cm
+  below and 50 cm in front of your eyes, where the game's calibration wants
+  it). Your own spot is forgotten when the game closes.
+
+A log of each session is written to `/data/astrobotvr2/agent.log`. If
+something doesn't work, that file is the first thing to look at (and to
+attach to an issue).
+
+Sending the payload again replaces the copy that's running. It is safe to do
+while the game is open: the new copy carries on with the game as it is.
+
+## Building
+
+Needs the [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk), LLVM
+(clang and ld.lld) and Python 3:
+
+    export PS5_PAYLOAD_SDK=~/ps5sdk/opt/ps5-payload-sdk
+    make
+
+The output is `payload/astrobotvr2.elf`. The in-game part (`agent/`) is built
+first and embedded in it.
+
+- `agent/` runs inside the game: the PS VR emulation (`hooks.c`, `vr.c`), the
+  PS VR2 output and tracking (`vr2.c`), the GPU compatibility layer (`gen1.c`),
+  the PS5-library fixes (`ps5compat.c`) and the TV picture (`mirror.c`, with
+  its GCN shader in `mirror.s`).
+- `payload/` is the loader: it builds the libraries and the shader on first
+  run (`prepare.c`, `fself.c`, `rdna2gcn.c`, `selfpager.c`), puts the agent
+  into the game (`main.c`, `pt.c`) and serves its requests.
+- `tools/gen_nids.py` writes the NID tables from `agent/*.def`,
+  `tools/gen_rdna2gcn_tables.py` writes the shader translator's opcode table
+  from `llvm-mc` encodings, and `tools/gcn_asm.py` assembles `agent/mirror.s`.
+
+## Hand tracking (work in progress)
+
+Not in this release. The goal is for the in-game controller to follow your
+hands instead of hanging at a fixed spot. PS VR2 does hand tracking with its
+own cameras, and my other project [PS5VR](https://theghostonline.dev/theghostonline/PS5VR) already runs it in a
+native PS5 app, so the API and the models are known. Where it's at:
+
+1. Done: the hand tracking library's API, the model files it loads and the
+   27 GPU shaders inside them are extracted and mapped.
+2. Next: translate those shaders so they run in the game's PS4-mode GPU
+   context, like the reprojection shader already does. 19 of them are the
+   easy kind, 8 use PS5-only features and need more work.
+3. Then: feed the models and the headset camera to it from inside the game,
+   and place the controller between your palms.
+
+## How it works
+
+The short version: the PS4 game runs in PS4 mode, with a PS4 GPU context, and
+the PS VR2 libraries are PS5-only. The payload loads them into the game
+anyway, makes them believe they are in a PS5 VR app, translates their GPU work
+into a form a PS4-mode context can run, and sits between the game's PS VR
+calls and Hmd2's reprojection.
+
+The long version is in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
+
+## Credits
+
+- [AstroQuest](https://github.com/bigmak94/AstroQuest) by bigmak94, the PC and
+  Quest port. Its research on the game (the PS VR calls it makes, the build
+  check, how to seat the player and place the controller) made this a lot
+  faster.
+- [shadPS4](https://github.com/shadps4-emu/shadPS4), for the PS VR structure
+  layouts.
+- John Törnblom, for the [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk),
+  `pt.c` and the fake-SELF format.
+- idlesauce, for [ps5-self-pager](https://github.com/idlesauce/ps5-self-pager).
+
+## Support
+
+If you're enjoying Astro Bot in PS VR2, you can buy me a coffee.
+
+<a href="https://buymeacoffee.com/theghostonline"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-violet.png" alt="Buy Me a Coffee" height="50"></a>
+
+New versions go up on Reddit first:
+[u/ripetahitimangoes](https://www.reddit.com/user/ripetahitimangoes/).
+
+## Licence
+
+GPL-3.0-or-later. See [LICENSE](LICENSE) and
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,0 +1,38 @@
+/* PS VR2 inside the PS4 game: shared by vr2.c (output and tracking), gen1.c (running the PS5
+ * GPU work in a PS4-mode GPU context) and ps5compat.c (making the PS5 libraries work in a PS4
+ * process).
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+#pragma once
+#include "vr.h"
+
+/* the four libraries, in load order */
+enum { LIB_AGCDRIVER, LIB_AGC, LIB_HMD2, LIB_VRTRACKER2, NLIBS };
+
+/* helpers (vr2.c) */
+int vr2_override(int handle, const char *nid, void *fn);
+int vr2_find_module(const char *name);
+u64 vr2_module_base(int handle);
+void *vr2_dalloc(size_t size, size_t align);
+void *vr2_dalloc_type(size_t size, size_t align, int type);
+
+/* gen1.c */
+void gen1_install(const int handles[NLIBS]);
+int gen1_upload_shader(void);
+void gen1_note_game_tsharp(const u32 *t);
+int gen1_queue_ready(void);
+u32 gen1_refreshes(void);
+int gen1_submit_acb(const u32 *cb, u32 ndw);
+extern volatile u32 g_display_pitch; /* set by ps5compat.c for the linear headset buffers */
+
+/* ps5compat.c */
+void ps5compat_install(const int handles[NLIBS]);
+void ps5compat_mark_thread(void);
+void ps5compat_allow_vr_layout(void);
+
+/* mirror.c: the headset picture on the TV */
+void mirror_start(void);
+void mirror_note_port(s32 port, const void *attr);
+
+/* hooks.c: the game's own VideoOut buffer registration (PS4 attribute) */
+void hooks_log_audio(void);
+s32 hooks_register_buffers(s32 port, s32 start, void *const *addrs, s32 n, const void *attr);
