@@ -1,6 +1,6 @@
 # AstroBotVR2
 
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-Support_this_project-8466FF?style=for-the-badge&logo=buymeacoffee&logoColor=white)](https://buymeacoffee.com/theghostonline)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-Support_this_project-8466FF?style=for-the-badge&logo=buymeacoffee&logoColor=white)](https://buymeacoffee.com/theghostonline) [![Discord](https://img.shields.io/badge/Discord-%23astrobot--vr2-8466FF?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/EDgef9yqbF)
 
 Play **Astro Bot Rescue Mission** (the PS4 PS VR game) on **PlayStation VR2**,
 on a jailbroken PS5.
@@ -164,8 +164,7 @@ If you're enjoying Astro Bot in PS VR2, you can buy me a coffee.
 
 <a href="https://buymeacoffee.com/theghostonline"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-violet.png" alt="Buy Me a Coffee" height="50"></a>
 
-New versions go up on Reddit first:
-[u/ripetahitimangoes](https://www.reddit.com/user/ripetahitimangoes/).
+Every release gets posted on Discord, and it's the quickest place to get help: [#astrobot-vr2](https://discord.gg/EDgef9yqbF).
 
 ## Licence
 
