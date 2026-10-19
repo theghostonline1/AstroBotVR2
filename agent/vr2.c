@@ -437,6 +437,7 @@ static void *vr2_thread(void *arg) {
     LOG("vr2: no GCN reprojection shader (the payload could not build it)");
     return 0;
   }
+  hooks_video_queues(); /* before the PS5 libraries: see hooks.c */
   if (load_stack() != 0 || open_hmd() != 0) {
     LOG("vr2: the PS VR2 libraries could not be started");
     g_shared.cmd_arg[0] = (u64) "AstroBotVR2: the PS VR2 libraries didn't load in the game. Is "

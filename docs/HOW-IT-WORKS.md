@@ -165,6 +165,13 @@ before it reaches the GPU:
   interrupt, which a gen1 context never delivers. The flip is done from the
   CPU instead, once the GPU has written the frame's label, and Hmd2's wait for
   the GPU is replaced by polling that label.
+- **The game's own compute queues.** Once AgcDriver is in the process, the
+  PS4 driver can't map a new compute queue any more (`sceGnmMapComputeQueue`
+  fails on every pipe; queues mapped before keep working). The tutorial
+  videos need one: the game plays them with AvPlayer's Videodec2 decoder,
+  which maps its GPU queue when a video starts, so they stayed blue. Two of
+  those decoder queues are made before the PS5 libraries load (pipe 2) and
+  lent to AvPlayer when it asks for one.
 
 ## 6. Tracking and timing
 

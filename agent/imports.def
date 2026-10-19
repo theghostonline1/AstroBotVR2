@@ -29,6 +29,10 @@ libSceVideoOut.sprx      sceVideoOutRegisterBuffers2
 libSceVideoOut.sprx      sceVideoOutSubmitFlip
 libSceVideoOut.sprx      sceVideoOutEnhancedAttribute=Wu+K43K3ToE
 libSceHmdSetupDialog.sprx sceHmdSetupDialogClose
+# loaded by the game after the agent (resolved before the PS5 libraries load)
+libSceVideodec2.sprx     sceVideodec2QueryComputeMemoryInfo
+libSceVideodec2.sprx     sceVideodec2AllocateComputeQueue
+libSceVideodec2.sprx     sceVideodec2ReleaseComputeQueue
 # in the PS5 libraries the agent loads (resolved once they are up)
 libSceAgcDriver.sprx     sceAgcDriverSubmitDcb
 libSceAgcDriver.sprx     sceAgcDriverSubmitAcb

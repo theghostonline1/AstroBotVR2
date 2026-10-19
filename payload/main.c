@@ -515,7 +515,8 @@ static int load_agent(pid_t pid) {
   return 0;
 }
 
-/* Resolve every import slot that is still zero (modules the agent loaded itself). */
+/* Resolve every import slot that is still zero whose module is loaded now (modules the agent
+ * loaded itself, and the game's own loaded later). */
 static int resolve_missing(pid_t pid) {
   struct a_header *hdr = NULL;
   for (uint64_t off = 0; off + sizeof *hdr <= g_size; off += 8)
@@ -536,9 +537,9 @@ static int resolve_missing(pid_t pid) {
     const char *nid = (const char *)G2M(imp[i].nid);
     uint32_t h;
     uint64_t addr = 0;
-    if (kernel_dynlib_handle(pid, mod, &h) == 0)
-      addr = kernel_dynlib_resolve(pid, h, nid);
-    if (!addr) {
+    if (kernel_dynlib_handle(pid, mod, &h) != 0)
+      continue; /* its module isn't loaded yet: a later request gets it */
+    if (!(addr = kernel_dynlib_resolve(pid, h, nid))) {
       say("late import %s %s not found", mod, nid);
       continue;
     }

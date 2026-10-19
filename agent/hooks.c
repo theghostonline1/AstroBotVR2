@@ -895,6 +895,70 @@ static s32 h_sceVideoOutGetResolutionStatus(s32 h, u32 *st) {
   return rc;
 }
 
+/* ---------------------------------------------------------------- the video decoder's GPU queues
+ * The tutorial screens play with AvPlayer's Software2 decoder (Videodec2), which maps a GPU compute
+ * queue (sceGnmMapComputeQueue, through libSceVdecCore) when a video starts. With the PS5
+ * libraries in the game, every new gen1 compute queue is refused (0x80d170ff on all pipes; queues
+ * mapped before keep working), so the decoder never started and the screens stayed blue (issue
+ * #4). Two of its queues are made before the PS5 libraries load, on pipe 2 (Hmd2's queue is pipe 1
+ * queue 0), and lent to AvPlayer in place of the ones it would make. */
+#define VQ_N 2
+static struct {
+  u64 handle;
+  volatile u32 used;
+} g_vq[VQ_N];
+static int vq_alloc(const void *cfg, const void *mem, u64 *out) {
+  for (u32 i = 0; i < VQ_N && out; i++)
+    if (g_vq[i].handle && !__atomic_exchange_n(&g_vq[i].used, 1, __ATOMIC_ACQ_REL)) {
+      *out = g_vq[i].handle;
+      return 0;
+    }
+  int rc = sceVideodec2AllocateComputeQueue(cfg, mem, out);
+  LOG("video: no free decoder queue; AvPlayer's own -> 0x%x", rc);
+  return rc;
+}
+
+static int vq_release(u64 q) {
+  for (u32 i = 0; i < VQ_N; i++)
+    if (g_vq[i].handle && g_vq[i].handle == q) {
+      __atomic_store_n(&g_vq[i].used, 0, __ATOMIC_RELEASE);
+      return 0;
+    }
+  return sceVideodec2ReleaseComputeQueue(q);
+}
+
+void hooks_video_queues(void) {
+  agent_request(CMD_RESOLVE); /* the game loaded Videodec2 after the agent went in */
+  if (!sceVideodec2QueryComputeMemoryInfo || !sceVideodec2AllocateComputeQueue ||
+      !sceVideodec2ReleaseComputeQueue) {
+    LOG("video: libSceVideodec2 isn't loaded: no decoder queues");
+    return;
+  }
+  /* SceVideodec2ComputeMemoryInfo: size of the struct, memory size, memory */
+  u64 mi[3] = {0x18, 0, 0};
+  int rc = sceVideodec2QueryComputeMemoryInfo(mi);
+  u32 made = 0;
+  for (u32 i = 0; rc == 0 && i < VQ_N; i++) {
+    void *mem = vr2_dalloc((mi[1] + 0x1fffff) & ~(u64)0x1fffff, 0x200000);
+    /* SceVideodec2ComputeConfigInfo: size, u16 pipe, u16 queue, checkMemoryType 0 */
+    u64 cfg[2] = {0x10, 2 | ((u64)i << 16)}, mem_info[3] = {0x18, mi[1], (u64)mem};
+    rc = mem ? sceVideodec2AllocateComputeQueue(cfg, mem_info, &g_vq[i].handle) : -1;
+    made += rc == 0;
+  }
+  LOG("video: %u decoder queues ready on pipe 2 (%lu KB each, 0x%x)", made,
+      (unsigned long)(mi[1] >> 10), rc);
+}
+
+static void video_queues_lend(void) {
+  static volatile u32 done;
+  if (!g_vq[0].handle || !once(&done))
+    return;
+  int m = vr2_find_module("libSceAvPlayer.sprx");
+  int a = vr2_override(m, "eD+X2SmxUt4", (void *)vq_alloc);     /* AllocateComputeQueue */
+  int r = vr2_override(m, "UvtA3FAiF4Y", (void *)vq_release);   /* ReleaseComputeQueue */
+  LOG("video: AvPlayer (%d) gets the decoder queues (%d %d)", m, a, r);
+}
+
 /* ---------------------------------------------------------------- libSceAvPlayer (logged)
  * The game plays its tutorial videos with AvPlayer. Passed through; what AvPlayer reports
  * (events, warnings, whether frames come) goes to the log. SceAvPlayerInitData: event
@@ -927,6 +991,7 @@ static void avp_event(void *p, s32 event, s32 src, void *data) {
 }
 
 static void *h_sceAvPlayerInit(const u8 *init) {
+  video_queues_lend();
   struct avp_watch *w = &g_avp[__atomic_fetch_add(&g_avp_next, 1, __ATOMIC_RELAXED) % 4];
   const u8 *use = init;
   w->handle = 0, w->frames = w->empty = 0;

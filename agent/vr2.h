@@ -35,4 +35,5 @@ void mirror_note_port(s32 port, const void *attr);
 
 /* hooks.c: the game's own VideoOut buffer registration (PS4 attribute) */
 void hooks_log_audio(void);
+void hooks_video_queues(void);
 s32 hooks_register_buffers(s32 port, s32 start, void *const *addrs, s32 n, const void *attr);
