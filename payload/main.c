@@ -1060,10 +1060,21 @@ static int inject_by_trap(pid_t pid) {
     if (pt_continue(pid, sig) != 0)
       break;
     pid_t w = 0;
-    for (; waited < 20000 && (w = waitpid(pid, &st, WNOHANG)) == 0; waited++)
+    for (; waited < 20000; waited++) {
+      if ((w = waitpid(pid, &st, WNOHANG)) == -1 && errno == EINTR)
+        w = 0; /* a signal to this payload, not the game's news */
+      if (w != 0)
+        break;
       usleep(1000);
+    }
     if (w == 0) { /* nothing fired: stop the game again to put the slots back */
-      say("trap: nothing fired in 20 s");
+      int still = 0;
+      for (unsigned i = 0; i < NTRAPS; i++) {
+        uint64_t now = 0;
+        still += slot[i] && kernel_proc_copyout(pid, slot[i], &now, 8) == 0 &&
+                 now == TRAP_BASE + i * 0x1000;
+      }
+      say("trap: nothing fired in 20 s (%d of %d traps still in place)", still, armed);
       kill(pid, SIGSTOP);
       for (int t = 0; t < 3000 && (w = waitpid(pid, &st, WNOHANG)) == 0; t++)
         usleep(1000);
@@ -1075,7 +1086,10 @@ static int inject_by_trap(pid_t pid) {
       break;
     }
     if (w != pid || !WIFSTOPPED(st)) {
-      say("trap: game ended (status 0x%x)", st);
+      if (w == pid)
+        say("trap: game ended (status 0x%x)", st);
+      else
+        say("trap: game lost (wait errno %d)", errno);
       return -3;
     }
     sig = WSTOPSIG(st);
@@ -1099,13 +1113,13 @@ static int inject_by_trap(pid_t pid) {
   return rc;
 }
 
-/* The agent goes in through the traps (inject_by_trap): the game is attached as soon as it can
- * be, and once its imports are bound the import slots of its first PS VR calls and of calls it
- * makes all the time point at unmapped pages; the first thread that makes one stops in game code
- * at a call boundary, where the agent is mapped and booted, and that call goes on into the
- * agent's hook. No thread is borrowed while the game is still loading its modules, and the agent
- * is in before the game opens its "connect PS VR" dialog, during which none of its threads can be
- * stopped. 0 = in, -2 = the game can't be stopped (too late), -1 = failed. */
+/* inject: the agent goes in at the eboot's entry point (inject_at_entry). When that has passed
+ * (this payload was sent with the game running), it goes in through the traps (inject_by_trap):
+ * the import slots of the game's first PS VR calls and of calls it makes all the time point at
+ * unmapped pages, and the first thread that makes one stops in game code at a call boundary,
+ * where the agent is mapped and booted, and that call goes on into the agent's hook. If the
+ * game's dialog is up by then, the agent's dialog hooks close it. 0 = in, -2 = the game can't be
+ * stopped (too late), -1 = failed. */
 /* The value an import slot holds while its module isn't loaded yet (g_unresolved): the "not
  * resolved" stub, the one value many slots share (a bound slot holds its own function). */
 
@@ -1147,8 +1161,111 @@ static int slots_bound(pid_t pid) {
   return v != g_unresolved;
 }
 
+/* ---- at the entry point ----
+ * The first attach comes while the game is still in libkernel's start code, with its modules
+ * already linked. Traps armed there never fired in 1.0.2 (on two consoles): the game reached its
+ * "connect PS VR" dialog first, and the agent only got in 20 s later on the re-armed traps, with
+ * ShellUI's dialog on screen. A breakpoint on the eboot's entry point is code, not an import
+ * slot: the main thread stops there before any of the game's own code has run, the agent goes in
+ * on it, and its dialog hooks answer the game's first dialog call, so no real dialog opens. */
+static uint64_t eboot_entry(pid_t pid) {
+  uint8_t info[0x80], b[0x1000];
+  char tid[10], path[96];
+  memset(info, 0, sizeof info);
+  if (sceKernelGetAppInfo(pid, info) != 0)
+    return 0;
+  memcpy(tid, info + 0x10, 9);
+  tid[9] = 0;
+  snprintf(path, sizeof path, "/mnt/sandbox/pfsmnt/%s-app0/eboot.bin", tid);
+  int fd = open(path, O_RDONLY);
+  if (fd < 0)
+    return 0;
+  ssize_t n = read(fd, b, sizeof b);
+  close(fd);
+  size_t eo = 0;
+  if (n >= 0x20 && *(uint32_t *)b == 0x1D3D154F) /* SELF: the ELF header follows its segment table */
+    eo = 0x20 + 32 * (size_t) * (uint16_t *)&b[0x18];
+  if (n < 0 || eo + 0x40 > (size_t)n || memcmp(b + eo, "\x7f" "ELF", 4) != 0)
+    return 0;
+  const Elf64_Ehdr *eh = (const Elf64_Ehdr *)(b + eo);
+  uint64_t lo = ~0ull;
+  for (int i = 0; i < eh->e_phnum; i++) {
+    size_t po = eo + eh->e_phoff + (size_t)i * sizeof(Elf64_Phdr);
+    if (po + sizeof(Elf64_Phdr) > (size_t)n)
+      return 0;
+    const Elf64_Phdr *ph = (const Elf64_Phdr *)(b + po);
+    if (ph->p_type == PT_LOAD && ph->p_vaddr < lo)
+      lo = ph->p_vaddr;
+  }
+  return lo == ~0ull ? 0 : EBOOT_BASE + eh->e_entry - lo;
+}
+
+/* The game is attached and stopped. 0 = the agent is in (the game stays stopped), 1 = the entry
+ * point didn't come in wait_ms (the game had started: use the traps), -1 = the load failed,
+ * -3 = the game ended. */
+static int inject_at_entry(pid_t pid, int wait_ms) {
+  uint64_t entry = eboot_entry(pid);
+  uint8_t orig = 0, bp = 0xcc;
+  if (!entry || pt_copyout(pid, entry, &orig, 1) != 0 || pt_copyin(pid, &bp, entry, 1) != 0) {
+    say("entry: no breakpoint possible (entry 0x%lx)", (long)entry);
+    return 1;
+  }
+  say("entry: breakpoint at 0x%lx", (long)entry);
+  int sig = 0, st = 0, hit = 0;
+  for (int waited = 0; !hit;) {
+    pt_tid = 0;
+    if (pt_continue(pid, sig) != 0)
+      break;
+    pid_t w = 0;
+    for (; waited < wait_ms; waited++) {
+      if ((w = waitpid(pid, &st, WNOHANG)) == -1 && errno == EINTR)
+        w = 0;
+      if (w != 0)
+        break;
+      usleep(1000);
+    }
+    if (w == 0) {
+      say("entry: not reached in %d ms (the game had started)", wait_ms);
+      kill(pid, SIGSTOP);
+      while ((w = waitpid(pid, &st, 0)) == -1 && errno == EINTR)
+        ;
+      break;
+    }
+    if (w != pid || !WIFSTOPPED(st)) {
+      say("entry: game ended (status 0x%x)", st);
+      return -3;
+    }
+    sig = WSTOPSIG(st);
+    pt_tid = pt_event_lwp(pid);
+    struct reg r;
+    if (sig == SIGTRAP && pt_tid > 0 && pt_getregs(pid, &r) == 0 && r.r_rip == entry + 1) {
+      r.r_rip = entry;
+      hit = pt_setregs(pid, &r) == 0;
+      if (hit)
+        say("entry: thread %d at the entry point", pt_tid);
+    }
+    if (hit || sig == SIGSTOP || sig == SIGTRAP) /* the system's own stops while it starts */
+      sig = 0;
+  }
+  pt_copyin(pid, &orig, entry, 1);
+  if (!hit)
+    return 1;
+  if (read_eboot_imports(pid) != 0 || !slots_bound(pid)) {
+    say("entry: imports not bound yet");
+    return 1;
+  }
+  int rc = load_agent(pid);
+  pt_tid = 0;
+  return rc == 0 ? 0 : -1;
+}
+
 static int inject(pid_t pid) {
-  int unstoppable = 0;
+  int unstoppable = 0, entry_tried = 0;
+  struct stat fst;
+  if (stat(OUT_DIR "/trap_only", &fst) == 0) { /* testing the late path */
+    say("entry: skipped (" OUT_DIR "/trap_only)");
+    entry_tried = 1;
+  }
   for (int tries = 0; tries < 400; tries++) {
     int st = 0;
     int a = pt_attach_timed(pid, 300, &st);
@@ -1169,7 +1286,25 @@ static int inject(pid_t pid) {
       say("attach: game %d ended (status 0x%x)", pid, st);
       return -1;
     }
-    if (read_eboot_imports(pid) != 0 || !slots_bound(pid)) { /* still loading its modules */
+    int bound = read_eboot_imports(pid) == 0 && slots_bound(pid);
+    if (!entry_tried) {
+      entry_tried = 1;
+      /* bound: the kernel has linked it and the entry point is moments away (or long past,
+       * when this payload was sent with the game running) */
+      int er = inject_at_entry(pid, bound ? 5000 : 30000);
+      if (er == -3)
+        return -1;
+      if (er == 0) {
+        pt_detach(pid, 0);
+        pt_tid = 0;
+        say("agent in at the entry point");
+        return 0;
+      }
+      if (er == -1)
+        return -1;
+      bound = read_eboot_imports(pid) == 0 && slots_bound(pid);
+    }
+    if (!bound) { /* still loading its modules */
       pt_detach(pid, 0);
       usleep(10000);
       continue;

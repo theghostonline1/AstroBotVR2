@@ -411,9 +411,34 @@ static s32 h_sceHmdSetupDialogOpen(const void *param) {
     g_vr.user_id = user;
   return 0;
 }
+/* A real dialog the game opened before the hooks went in (the agent came late) is ShellUI's
+ * "connect PS VR" screen. Terminate alone left it on screen until a quick-settings visit or a
+ * headset off/on cleared it (issue #4), so it is closed the CommonDialog way: real Close, real
+ * UpdateStatus until FINISHED, and only then does the game see FINISHED and go on. */
 static s32 h_sceHmdSetupDialogUpdateStatus(void) {
-  /* Let a real dialog (opened before the hooks) see the update call too. */
-  CALL_ORIG(s32(*)(void), sceHmdSetupDialogUpdateStatus);
+  static u32 closing;
+  static u64 since;
+  s32 real = CALL_ORIG(s32(*)(void), sceHmdSetupDialogUpdateStatus);
+  if (real == CDLG_STATUS_RUNNING) {
+    if (!closing) {
+      closing = 1;
+      since = now_us();
+      s32 rc = sceHmdSetupDialogClose ? sceHmdSetupDialogClose() : -1;
+      LOG("hmdsetup: the real dialog is up (opened before the agent): Close -> 0x%x", rc);
+    }
+    if (now_us() - since < 5000000)
+      return CDLG_STATUS_RUNNING;
+    if (closing == 1) {
+      closing = 2;
+      LOG("hmdsetup: the real dialog is still up after 5 s");
+    }
+    return CDLG_STATUS_FINISHED;
+  }
+  if (closing) {
+    LOG("hmdsetup: the real dialog closed after %lu ms (status 0x%x)",
+        (unsigned long)((now_us() - since) / 1000), real);
+    closing = 0;
+  }
   return CDLG_STATUS_FINISHED;
 }
 static s32 h_sceHmdSetupDialogGetResult(struct hmd_setup_dialog_result *r) {
@@ -868,6 +893,107 @@ static s32 h_sceVideoOutGetResolutionStatus(s32 h, u32 *st) {
     LOG_FIRST(n, 6, "videoout: GetResolutionStatus(0x%x) -> 0x%x %ux%u refresh 0x%x", h, rc, st[0],
               st[1], st[4]);
   return rc;
+}
+
+/* ---------------------------------------------------------------- libSceAvPlayer (logged)
+ * The game plays its tutorial videos with AvPlayer. Passed through; what AvPlayer reports
+ * (events, warnings, whether frames come) goes to the log. SceAvPlayerInitData: event
+ * replacement (object, callback) at +0x50, 0x78 bytes in all. */
+struct avp_watch {
+  void *handle, *game_obj;
+  void (*game_cb)(void *, s32, s32, void *);
+  u32 frames, empty;
+  u8 init[0x78];
+};
+static struct avp_watch g_avp[4];
+static u32 g_avp_next;
+
+static struct avp_watch *avp_find(void *h) {
+  for (u32 i = 0; i < 4; i++)
+    if (h && g_avp[i].handle == h)
+      return &g_avp[i];
+  return 0;
+}
+
+static void avp_event(void *p, s32 event, s32 src, void *data) {
+  struct avp_watch *w = p;
+  static u32 n;
+  if (event == 0x20 && data) /* WarningId */
+    LOG_FIRST(n, 60, "avplayer: %p warning 0x%x (stream %d)", w->handle, *(s32 *)data, src);
+  else
+    LOG_FIRST(n, 60, "avplayer: %p event 0x%x (stream %d)", w->handle, event, src);
+  if (w->game_cb)
+    w->game_cb(w->game_obj, event, src, data);
+}
+
+static void *h_sceAvPlayerInit(const u8 *init) {
+  struct avp_watch *w = &g_avp[__atomic_fetch_add(&g_avp_next, 1, __ATOMIC_RELAXED) % 4];
+  const u8 *use = init;
+  w->handle = 0, w->frames = w->empty = 0;
+  if (init) {
+    memcpy(w->init, init, sizeof w->init);
+    w->game_obj = *(void *const *)(init + 0x50);
+    w->game_cb = *(void *const *)(init + 0x58);
+    *(void **)(w->init + 0x50) = w;
+    *(void **)(w->init + 0x58) = (void *)avp_event;
+    use = w->init;
+  }
+  void *h = CALL_ORIG(void *(*)(const u8 *), sceAvPlayerInit, use);
+  w->handle = h;
+  if (init)
+    LOG("avplayer: Init(%d frame buffers, auto start %u, own file reader %s) -> %p",
+        *(const s32 *)(init + 0x68), init[0x6c], *(void *const *)(init + 0x30) ? "yes" : "no", h);
+  return h;
+}
+
+static s32 h_sceAvPlayerPostInit(void *h, const void *data) {
+  s32 rc = CALL_ORIG(s32(*)(void *, const void *), sceAvPlayerPostInit, h, data);
+  LOG("avplayer: %p PostInit -> 0x%x", h, rc);
+  return rc;
+}
+
+static s32 h_sceAvPlayerAddSource(void *h, const char *path) {
+  s32 rc = CALL_ORIG(s32(*)(void *, const char *), sceAvPlayerAddSource, h, path);
+  LOG("avplayer: %p AddSource(%s) -> 0x%x", h, path ? path : "(null)", rc);
+  return rc;
+}
+
+static s32 h_sceAvPlayerStart(void *h) {
+  s32 rc = CALL_ORIG(s32(*)(void *), sceAvPlayerStart, h);
+  LOG("avplayer: %p Start -> 0x%x", h, rc);
+  return rc;
+}
+
+static s32 h_sceAvPlayerStop(void *h) {
+  s32 rc = CALL_ORIG(s32(*)(void *), sceAvPlayerStop, h);
+  struct avp_watch *w = avp_find(h);
+  LOG("avplayer: %p Stop -> 0x%x (%u video frames, %u empty polls)", h, rc, w ? w->frames : 0,
+      w ? w->empty : 0);
+  return rc;
+}
+
+static s32 h_sceAvPlayerClose(void *h) {
+  struct avp_watch *w = avp_find(h);
+  LOG("avplayer: %p Close (%u video frames, %u empty polls)", h, w ? w->frames : 0,
+      w ? w->empty : 0);
+  s32 rc = CALL_ORIG(s32(*)(void *), sceAvPlayerClose, h);
+  if (w)
+    w->handle = 0;
+  return rc;
+}
+
+/* SceAvPlayerFrameInfoEx: data pointer, timestamp at +0x10, video details (width, height) +0x18 */
+static u8 h_sceAvPlayerGetVideoDataEx(void *h, u8 *info) {
+  u8 ok = CALL_ORIG(u8(*)(void *, u8 *), sceAvPlayerGetVideoDataEx, h, info);
+  struct avp_watch *w = avp_find(h);
+  if (!w)
+    return ok;
+  if (ok && w->frames++ == 0 && info)
+    LOG("avplayer: %p first video frame %ux%u at %p (after %u empty polls)", h,
+        *(u32 *)(info + 0x18), *(u32 *)(info + 0x1c), *(void **)info, w->empty);
+  else if (!ok && ++w->empty % 600 == 0 && !w->frames)
+    LOG("avplayer: %p no video frame yet (%u polls)", h, w->empty);
+  return ok;
 }
 
 /* Generic pass-through with logging (integer/pointer arguments only). */

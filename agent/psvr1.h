@@ -65,6 +65,7 @@ struct hmd_tracker_state {
 };
 
 /* --- libSceHmdSetupDialog / CommonDialog --- */
+#define CDLG_STATUS_RUNNING 2
 #define CDLG_STATUS_FINISHED 3
 struct hmd_setup_dialog_result {
   s32 result; /* 0 = OK */

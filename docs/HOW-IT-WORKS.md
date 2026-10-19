@@ -48,16 +48,19 @@ Then it:
 
 - sets the PS VR2 bit (0x400) in the app info attribute3 the kernel keeps for
   the process, so the system treats the game as a PS VR2 app;
-- attaches with ptrace as soon as the game starts and, once the game's
-  imports are bound, points the import slots of its first PS VR calls and of
-  functions it calls all the time at unmapped addresses. The first thread that
-  calls one stops on the fault in game code, at a call boundary, which is where
-  the agent can be put in (a thread parked in a system call can't be used: the
-  kernel's restart path would undo the register changes). The slots go back,
-  and the call that fired carries on into the agent's hook. A slot whose module
-  loads meanwhile is left as the linker set it. If the game already has its PS
-  VR setup dialog up, it can't be stopped at all; the payload says so in a
-  notification instead of waiting;
+- attaches with ptrace as soon as the game starts, while it's still in
+  libkernel's start code, and puts a breakpoint on the eboot's entry point. The
+  main thread stops there before any of the game's own code has run, which is
+  where the agent goes in. So the agent answers the game's very first PS VR
+  calls, and the system's "connect PS VR" screen never comes up;
+- if the payload was sent with the game already running, the entry point is
+  long gone. Then it points the import slots of the game's first PS VR calls
+  and of functions it calls all the time at unmapped addresses. The first
+  thread that calls one stops on the fault in game code, at a call boundary
+  (a thread parked in a system call can't be used: the kernel's restart path
+  would undo the register changes). The slots go back, and the call that fired
+  carries on into the agent's hook. A slot whose module loads meanwhile is left
+  as the linker set it;
 - maps the agent, applies its relocations, resolves its imports by NID, and
   points the game's import slots (its GOT) for every hooked function at the
   agent;
@@ -83,7 +86,9 @@ The game talks to PS VR through libSceHmd, libSceVrTracker, libSceCamera and
 libSceHmdSetupDialog. The agent replaces those calls (`agent/hooks.c`):
 
 - The headset is always connected, and its setup dialog closes as soon as it
-  opens.
+  opens. A real one the game opened before the agent got in is closed the
+  proper way (Close, then wait for it to finish), or the system's "connect PS
+  VR" screen would stay up.
 - The headset reports PS VR2's field of view (tangents 1.8418 out, 0.9472 in,
   1.3290 up and down) instead of PS VR's, so the game renders exactly what the
   PS VR2 lenses show.

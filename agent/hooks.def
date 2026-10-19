@@ -64,4 +64,11 @@ sceAudioOutOutput
 sceAudioOutOutputs
 sceAudioInOpen
 sceAudioInHqOpen
+sceAvPlayerInit
+sceAvPlayerPostInit
+sceAvPlayerAddSource
+sceAvPlayerStart
+sceAvPlayerStop
+sceAvPlayerClose
+sceAvPlayerGetVideoDataEx
 sceVideoOutAddFlipEvent
