@@ -1,6 +1,6 @@
 # AstroBotVR2
 
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-Support_this_project-8466FF?style=for-the-badge&logo=buymeacoffee&logoColor=white)](https://buymeacoffee.com/theghostonline) [![Discord](https://img.shields.io/badge/Discord-%23astrobot--vr2-8466FF?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/EDgef9yqbF)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-Support_this_project-8466FF?style=for-the-badge&logo=buymeacoffee&logoColor=white)](https://buymeacoffee.com/theghostonline) [![Ko-fi](https://img.shields.io/badge/Ko--fi-PayPal_works_too-8466FF?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/theghostonline) [![Discord](https://img.shields.io/badge/Discord-%23astrobot--vr2-8466FF?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/EDgef9yqbF)
 
 Play **Astro Bot Rescue Mission** (the PS4 PS VR game) on **PlayStation VR2**,
 on a jailbroken PS5.
@@ -167,9 +167,9 @@ The long version is in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 
 ## Support
 
-If you're enjoying Astro Bot in PS VR2, you can buy me a coffee.
+If you're enjoying Astro Bot in PS VR2, you can buy me a coffee. Ko-fi takes PayPal.
 
-<a href="https://buymeacoffee.com/theghostonline"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-violet.png" alt="Buy Me a Coffee" height="50"></a>
+<a href="https://buymeacoffee.com/theghostonline"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-violet.png" alt="Buy Me a Coffee" height="50"></a> <a href="https://ko-fi.com/theghostonline"><img src="https://theghostonline.dev/assets/img/kofi-button.png" alt="Support on Ko-fi" height="50"></a>
 
 Every release gets posted on Discord, and it's the quickest place to get help: [#astrobot-vr2](https://discord.gg/EDgef9yqbF).
 
