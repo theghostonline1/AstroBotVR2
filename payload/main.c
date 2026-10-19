@@ -22,6 +22,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/uio.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
@@ -123,8 +125,9 @@ static void notify(const char *fmt, ...) {
 
 /* The agent loads the PS5 libraries from inside the game's sandbox (/astrobotvr2/... there):
  * the game can't see /data, and giving it the real root let its level loader fail /app0 reads.
- * The sandbox's filesystem holds only about 1.5 MB, so the agent stages one library at a time
- * and deletes it after loading. */
+ * OUT_DIR/libs is mounted there read-only (nullfs) while they load. 1.0.0 and 1.0.1 copied them
+ * into the sandbox and deleted them after: that writes into the /mnt tmpfs every sandbox shares,
+ * and loading from it could panic the kernel ("recursing on non recursive lockmgr tmpfs"). */
 static const char *const g_libs[] = {"libSceAgcDriver.sprx", "libSceAgc.sprx", "libSceHmd2.sprx",
                                      "libSceVrTracker2.sprx"};
 /* The game's sandbox is /mnt/sandbox/CUSA12392_NNN, usually _000; the newest one is the
@@ -152,41 +155,57 @@ static void find_sandbox(void) {
 }
 #define SANDBOX_LIBS g_sandbox_libs
 
+static int g_libs_mounted;
+
+static int mount_libs(void) {
+  if (g_libs_mounted)
+    return 0;
+  if (mkdir(SANDBOX_LIBS, 0755) != 0 && errno != EEXIST) {
+    say("libs: mkdir %s: errno %d", SANDBOX_LIBS, errno);
+    return -1;
+  }
+  const char *target = OUT_DIR "/libs";
+  struct iovec iov[] = {
+      {(void *)"fstype", 7},  {(void *)"nullfs", 7},
+      {(void *)"fspath", 7},  {(void *)SANDBOX_LIBS, strlen(SANDBOX_LIBS) + 1},
+      {(void *)"target", 7},  {(void *)target, strlen(target) + 1},
+  };
+  if (nmount(iov, 6, MNT_RDONLY) != 0) {
+    say("libs: nullfs mount of %s on %s failed: errno %d", target, SANDBOX_LIBS, errno);
+    return -1;
+  }
+  g_libs_mounted = 1;
+  say("libs: %s mounted read-only on %s", target, SANDBOX_LIBS);
+  return 0;
+}
+
+/* force: the game is gone (nothing maps the libraries any more) */
+static void unmount_libs(int force) {
+  if (!g_libs_mounted)
+    return;
+  if (unmount(SANDBOX_LIBS, force ? MNT_FORCE : 0) == 0) {
+    g_libs_mounted = 0;
+    rmdir(SANDBOX_LIBS);
+    say("libs: unmounted from %s", SANDBOX_LIBS);
+  } else {
+    say("libs: unmount %s%s: errno %d (kept)", SANDBOX_LIBS, force ? " (forced)" : "", errno);
+  }
+}
+
+/* the agent's stage request: the library is there already through the mount (delete: nothing to
+ * do) */
 static void stage_lib(uint64_t i, uint64_t del) {
-  if (i >= sizeof g_libs / sizeof g_libs[0])
+  if (i >= sizeof g_libs / sizeof g_libs[0] || del)
     return;
-  char src[128], dst[128];
-  snprintf(src, sizeof src, OUT_DIR "/libs/%s", g_libs[i]);
-  snprintf(dst, sizeof dst, "%s/%s", SANDBOX_LIBS, g_libs[i]);
-  if (del) {
-    say("stage: delete %s -> %d", dst, unlink(dst) == 0 ? 0 : errno);
+  if (mount_libs() != 0)
     return;
-  }
-  if (mkdir(SANDBOX_LIBS, 0777) != 0 && errno != EEXIST) {
-    say("stage: mkdir %s: errno %d", SANDBOX_LIBS, errno);
-    return;
-  }
-  static char buf[256 * 1024];
-  int in = open(src, O_RDONLY), out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0777);
-  long total = 0;
-  ssize_t n = 0;
-  int err = 0;
-  while (in >= 0 && out >= 0 && !err && (n = read(in, buf, sizeof buf)) > 0)
-    for (ssize_t done = 0; done < n;) {
-      ssize_t w = write(out, buf + done, n - done);
-      if (w <= 0) {
-        err = w < 0 ? errno : -1;
-        break;
-      }
-      done += w, total += w;
-    }
-  if (in < 0 || out < 0 || n < 0)
-    err = errno;
-  say("stage: %s -> %ld bytes%s (errno %d)", dst, total, err ? " FAILED" : "", err);
-  if (in >= 0)
-    close(in);
-  if (out >= 0)
-    close(out);
+  char path[160];
+  struct stat st;
+  snprintf(path, sizeof path, "%s/%s", SANDBOX_LIBS, g_libs[i]);
+  if (stat(path, &st) == 0)
+    say("stage: %s (%ld bytes, through the mount)", path, (long)st.st_size);
+  else
+    say("stage: %s not visible: errno %d", path, errno);
 }
 
 /* ---- the eboot's import table, from the kernel's dynlib object ---- */
@@ -287,8 +306,14 @@ static const char *const k_trap_nids[] = {
     "NB1Y2kA2jCY", /* sceHmdSetupDialogInitialize */
     "NNgiV4T+akU", /* sceHmdSetupDialogOpen */
     "d2g5Ij7EUzo", /* sceHmdOpen */
+    "K4KnH0QkT2c", /* sceHmdInitialize */
+    "thDt9upZlp8", /* sceHmdGetDeviceInformation */
+    "YndgXqQVV7c", /* scePadReadState */
 };
 #define NTRAPS (sizeof k_trap_nids / sizeof k_trap_nids[0])
+
+/* see find_unresolved */
+static uint64_t g_unresolved;
 
 static int trap_index(uint64_t rip) {
   if (rip < TRAP_BASE || (rip - TRAP_BASE) % 0x1000 || (rip - TRAP_BASE) / 0x1000 >= NTRAPS)
@@ -941,7 +966,12 @@ static void move_off_traps(pid_t pid, const uint64_t *slot, const uint64_t *orig
     int k;
     pt_tid = lwps[i];
     if (pt_getregs(pid, &r) == 0 && (k = trap_index(r.r_rip)) >= 0 && slot[k]) {
-      r.r_rip = orig[k];
+      /* on to what the slot holds now: the agent's hook once the agent is in, so the call that
+       * fired (often the game's first PS VR call) is answered by the agent */
+      uint64_t now = 0;
+      if (pt_copyout(pid, slot[k], &now, 8) != 0 || trap_index(now) >= 0 || !now)
+        now = orig[k];
+      r.r_rip = now;
       pt_setregs(pid, &r);
     }
   }
@@ -986,6 +1016,26 @@ static void drop_trap_faults(pid_t pid, const uint64_t *slot, const uint64_t *or
   }
 }
 
+/* Puts back the slots that still hold their trap. One the dynamic linker filled in meanwhile (its
+ * module loaded while the traps were armed) is left as it is: the value saved when arming is the
+ * "not resolved" stub then, and writing it back crashes the game (PRX_NOT_RESOLVED_FUNCTION). */
+static void put_slots_back(pid_t pid, const uint64_t *slot, const uint64_t *orig, int stopped) {
+  for (unsigned i = 0; i < NTRAPS; i++) {
+    uint64_t now = 0, trap = TRAP_BASE + i * 0x1000;
+    if (!slot[i])
+      continue;
+    if (stopped ? pt_copyout(pid, slot[i], &now, 8) != 0
+                : kernel_proc_copyout(pid, slot[i], &now, 8) != 0)
+      continue;
+    if (now != trap)
+      continue;
+    if (stopped)
+      pt_copyin(pid, &orig[i], slot[i], 8);
+    else
+      kernel_proc_copyin(pid, &orig[i], slot[i], 8);
+  }
+}
+
 /* The game is attached and stopped. 0 = agent loaded, -1 = no trap fired in 20 s or the load
  * failed, -3 = the game ended. Leaves the game stopped (unless it ended). */
 static int inject_by_trap(pid_t pid) {
@@ -996,13 +1046,14 @@ static int inject_by_trap(pid_t pid) {
     slot[i] = slot_of(k_trap_nids[i]);
     orig[i] = 0;
     if (!slot[i] || pt_copyout(pid, slot[i], &orig[i], 8) != 0 ||
+        (g_unresolved && orig[i] == g_unresolved) || /* its module isn't loaded yet */
         pt_copyin(pid, &trap, slot[i], 8) != 0) {
       slot[i] = 0;
       continue;
     }
     armed++;
   }
-  say("trap: no thread in game code, %d import slots armed", armed);
+  say("trap: %d import slots armed (unresolved stub 0x%lx)", armed, (long)g_unresolved);
   int sig = 0, hit = -1, st = 0;
   for (int waited = 0; hit < 0;) {
     pt_tid = 0;
@@ -1014,7 +1065,13 @@ static int inject_by_trap(pid_t pid) {
     if (w == 0) { /* nothing fired: stop the game again to put the slots back */
       say("trap: nothing fired in 20 s");
       kill(pid, SIGSTOP);
-      waitpid(pid, &st, 0);
+      for (int t = 0; t < 3000 && (w = waitpid(pid, &st, WNOHANG)) == 0; t++)
+        usleep(1000);
+      if (w == 0) { /* it can't be stopped: put the slots back without stopping it */
+        put_slots_back(pid, slot, orig, 0);
+        say("trap: the game didn't stop, slots put back");
+        return -2;
+      }
       break;
     }
     if (w != pid || !WIFSTOPPED(st)) {
@@ -1031,9 +1088,7 @@ static int inject_by_trap(pid_t pid) {
     if (sig == SIGSTOP) /* the system's own stops while the game starts */
       sig = 0;
   }
-  for (unsigned i = 0; i < NTRAPS; i++)
-    if (slot[i])
-      pt_copyin(pid, &orig[i], slot[i], 8);
+  put_slots_back(pid, slot, orig, 1);
   /* Every thread at a trap goes on to the real function before anything runs: left there, one
    * the agent's boot call lets run would fault again and again. */
   move_off_traps(pid, slot, orig);
@@ -1044,29 +1099,69 @@ static int inject_by_trap(pid_t pid) {
   return rc;
 }
 
-/* Attach, stop the game on a thread that is
- * running game code, map the agent, hook. The register work must happen on a thread in game
- * code, not one blocked in a syscall: the kernel's restart path would overwrite what we set. */
-static int inject(pid_t pid) {
-  if (read_eboot_imports(pid) != 0) {
-    say("can't read the eboot's imports");
-    return -1;
+/* The agent goes in through the traps (inject_by_trap): the game is attached as soon as it can
+ * be, and once its imports are bound the import slots of its first PS VR calls and of calls it
+ * makes all the time point at unmapped pages; the first thread that makes one stops in game code
+ * at a call boundary, where the agent is mapped and booted, and that call goes on into the
+ * agent's hook. No thread is borrowed while the game is still loading its modules, and the agent
+ * is in before the game opens its "connect PS VR" dialog, during which none of its threads can be
+ * stopped. 0 = in, -2 = the game can't be stopped (too late), -1 = failed. */
+/* The value an import slot holds while its module isn't loaded yet (g_unresolved): the "not
+ * resolved" stub, the one value many slots share (a bound slot holds its own function). */
+
+static int cmp_u64(const void *a, const void *b) {
+  uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+  return x < y ? -1 : x > y;
+}
+
+static void find_unresolved(pid_t pid) {
+  g_unresolved = 0;
+  uint64_t *v = calloc(g_nslots ? g_nslots : 1, 8);
+  int n = 0;
+  if (!v)
+    return;
+  for (int k = 0; k < g_nslots; k++)
+    if (kernel_proc_copyout(pid, g_slots[k].slot, &v[n], 8) == 0)
+      n++;
+  qsort(v, n, 8, cmp_u64);
+  int best = 0;
+  for (int i = 0, j; i < n; i = j) {
+    for (j = i; j < n && v[j] == v[i]; j++)
+      ;
+    if (j - i > best && v[i])
+      best = j - i, g_unresolved = v[i];
   }
-  int idle = 0;
-  for (int tries = 0; tries < 6000; tries++) {
+  if (best < 4)
+    g_unresolved = 0;
+  free(v);
+}
+
+/* the game's own calls are bound: sceKernelUsleep's slot no longer holds the stub */
+static int slots_bound(pid_t pid) {
+  uint64_t v = 0, s = slot_of("1jfXLRVzisc"); /* sceKernelUsleep */
+  if (!s)
+    s = slot_of("4J2sUJmuHZQ"); /* sceKernelGetProcessTime */
+  if (!s || pt_copyout(pid, s, &v, 8) != 0 || v < 0x100000000ull)
+    return 0;
+  find_unresolved(pid);
+  return v != g_unresolved;
+}
+
+static int inject(pid_t pid) {
+  int unstoppable = 0;
+  for (int tries = 0; tries < 400; tries++) {
     int st = 0;
-    /* short stop waits: while the setup dialog is up most threads sit in syscalls, and a quick
-     * retry catches one passing through game code sooner than a long wait does */
     int a = pt_attach_timed(pid, 300, &st);
     if (a == -1) { /* not attachable yet (exec in progress) */
       usleep(5000);
       continue;
     }
-    if (a == -2) { /* attached but never stopped (parked in a syscall for the dialog): let go
-                    * and retry a fresh attach rather than spinning on the wait forever */
+    if (a == -2) { /* attached but it never stopped */
       pt_detach(pid, 0);
-      if (tries % 50 == 49)
-        say("attach: game %d not stopping, retrying (try %d)", pid, tries);
+      if (++unstoppable >= 20) {
+        say("attach: game %d can't be stopped (its PS VR dialog is up?)", pid);
+        return -2;
+      }
       usleep(20000);
       continue;
     }
@@ -1074,34 +1169,25 @@ static int inject(pid_t pid) {
       say("attach: game %d ended (status 0x%x)", pid, st);
       return -1;
     }
-    lwpid_t lwps[512];
-    int n = pt_lwps(pid, lwps, 512);
-    for (int i = 0; i < n; i++) {
-      struct reg r;
-      pt_tid = lwps[i];
-      if (pt_getregs(pid, &r) == 0 && r.r_rip >= EBOOT_BASE && r.r_rip < 0x1a60000) {
-        say("using thread %d (rip 0x%lx) of %d, try %d", lwps[i], (long)r.r_rip, n, tries);
-        int rc = load_agent(pid);
-        pt_detach(pid, 0);
-        pt_tid = 0;
-        return rc;
-      }
+    if (read_eboot_imports(pid) != 0 || !slots_bound(pid)) { /* still loading its modules */
+      pt_detach(pid, 0);
+      usleep(10000);
+      continue;
     }
+    int rc = inject_by_trap(pid);
+    if (rc == -3)
+      return -1;
+    if (rc == -2) /* it stopped once but not again: the dialog came up */
+      return -2;
+    pt_detach(pid, 0);
     pt_tid = 0;
-    if (++idle >= 5) { /* stopped five times with every thread in a system call */
-      int rc = inject_by_trap(pid);
-      if (rc == -3)
-        return -1;
-      pt_detach(pid, 0);
-      if (rc == 0)
-        return 0;
-      idle = 0;
-    } else {
-      pt_detach(pid, 0);
+    if (rc == 0) {
+      say("agent in through the traps (try %d)", tries);
+      return 0;
     }
-    usleep(tries < 400 ? 2000 : 20000);
+    usleep(20000);
   }
-  say("no thread in game code");
+  say("no trap fired");
   return -1;
 }
 
@@ -1139,9 +1225,11 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
     if (sh.cmd >= 2 && sh.cmd <= 9 && sh.cmd_seq != sh.cmd_ack) {
       if (sh.cmd == 2)
         say("resolved %d late imports", resolve_missing(pid));
-      else if (sh.cmd == 5)
+      else if (sh.cmd == 5) {
         say("pointed %d unbound imports at the agent's stub",
             stub_unbound(pid, sh.cmd_arg, mirror_header()->unbound_stub));
+        unmount_libs(0); /* the libraries are loaded */
+      }
       else if (sh.cmd == 7)
         stage_lib(sh.cmd_arg[0], sh.cmd_arg[1]);
       else if (sh.cmd == 8) {
@@ -1220,9 +1308,12 @@ int main(void) {
       mark_vr2_app(pid);
       /* The game opens its "Connect PS VR" setup dialog early and polls it from its main loop,
        * so a thread passes through game code now and then; the agent's dialog hooks close it. */
-      if (inject(pid) != 0) {
+      int ir = inject(pid);
+      if (ir != 0) {
         if (game_alive(pid, proc))
-          notify("AstroBotVR2 couldn't get into the game. Close Astro Bot and start it again.");
+          notify(ir == -2 ? "AstroBotVR2 came too late: the game's PS VR screen was already up. "
+                            "Close Astro Bot and start it again (AstroBotVR2 stays ready)."
+                          : "AstroBotVR2 couldn't get into the game. Close Astro Bot and start it again.");
         say("load failed");
         done = pid;
         reset_game_state();
@@ -1238,6 +1329,7 @@ int main(void) {
     patch_av_service();
     int quit = serve(pid, proc, adopted);
     restore_av_service();
+    unmount_libs(1);
     done = pid;
     reset_game_state();
     if (quit)

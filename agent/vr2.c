@@ -88,8 +88,8 @@ void *vr2_dalloc(size_t size, size_t align) {
 
 /* ---------------------------------------------------------------- the PS5 libraries */
 /* They are PS5-only (ELF ABI version 2); the payload built version-3 fake-signed copies from this
- * console's firmware. The injector copies each into the game's sandbox right before it loads
- * and deletes it after (the sandbox has room for about 1.5 MB). */
+ * console's firmware. The injector makes them visible in the game's sandbox (a read-only mount
+ * at /astrobotvr2) while they load. */
 static int load_stack(void) {
   static const char *const names[NLIBS] = {"libSceAgcDriver.sprx", "libSceAgc.sprx",
                                            "libSceHmd2.sprx", "libSceVrTracker2.sprx"};

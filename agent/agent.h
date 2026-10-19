@@ -81,8 +81,8 @@ struct size_align {
 #define CMD_RESOLVE 2 /* injector: resolve every import slot that is still zero */
 #define CMD_STUB 5    /* injector: unbound imports of modules cmd_arg[0..3] -> unbound_stub */
 #define CMD_OVERRIDE 6 /* injector: module cmd_arg[0]'s import of NID (char *)cmd_arg[1] -> cmd_arg[2] */
-#define CMD_STAGE 7 /* injector: copy PS5 lib cmd_arg[0] (0-3) into the game's sandbox as
-                     * /astrobotvr2/<name>; cmd_arg[1] = 1 deletes it */
+#define CMD_STAGE 7 /* injector: make PS5 lib cmd_arg[0] (0-3) visible in the game's sandbox as
+                     * /astrobotvr2/<name>; cmd_arg[1] = 1: done with it */
 #define CMD_SAVE_IPD 8 /* injector: keep cmd_arg[0] (micrometres) for the next start */
 #define CMD_NOTIFY 9 /* injector: show (char *)cmd_arg[0] as a PS5 notification */
 int agent_request(u32 cmd);

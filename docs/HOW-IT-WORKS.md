@@ -10,7 +10,7 @@ AstroBotVR2 has two parts:
 
 - **the payload** (`payload/`), a normal PS5 payload that stays resident. It
   prepares the PS5 libraries once, puts the agent into the game when it
-  starts, and does the things only a kernel-level process can do (copying
+  starts, and does the things only a kernel-level process can do (mounting
   files into the game's sandbox, re-pointing import slots, patching the AV
   control service while the game runs).
 - **the agent** (`agent/`), freestanding code that runs inside the game. It
@@ -48,12 +48,16 @@ Then it:
 
 - sets the PS VR2 bit (0x400) in the app info attribute3 the kernel keeps for
   the process, so the system treats the game as a PS VR2 app;
-- attaches with ptrace and waits for a thread that is running game code (not
-  one parked in a system call, where the kernel's restart path would undo the
-  register changes). If the game already opened its PS VR setup dialog, all
-  its threads sit in system calls; then the import slots of functions it calls
-  every frame are pointed at unmapped addresses, and the first thread that
-  calls one stops on the fault, in game code, where it is used instead;
+- attaches with ptrace as soon as the game starts and, once the game's
+  imports are bound, points the import slots of its first PS VR calls and of
+  functions it calls all the time at unmapped addresses. The first thread that
+  calls one stops on the fault in game code, at a call boundary, which is where
+  the agent can be put in (a thread parked in a system call can't be used: the
+  kernel's restart path would undo the register changes). The slots go back,
+  and the call that fired carries on into the agent's hook. A slot whose module
+  loads meanwhile is left as the linker set it. If the game already has its PS
+  VR setup dialog up, it can't be stopped at all; the payload says so in a
+  notification instead of waiting;
 - maps the agent, applies its relocations, resolves its imports by NID, and
   points the game's import slots (its GOT) for every hooked function at the
   agent;
@@ -68,7 +72,7 @@ the headset is off, the system puts its own "turn on PS VR2" screen over the
 game, so the agent shows a notification and waits instead.
 
 From then on the payload relays the agent's log and serves its requests over
-a small shared memory block: copy a library into the sandbox, re-point an
+a small shared memory block: mount the libraries into the sandbox, re-point an
 import of a loaded library, resolve imports of libraries loaded later. When
 the game loads a system module, its imports from that module are bound again
 and the payload puts the hooks back.
@@ -95,9 +99,12 @@ libSceHmdSetupDialog. The agent replaces those calls (`agent/hooks.c`):
 ## 4. The PS VR2 libraries in a PS4 process
 
 Once the game is rendering VR frames, the agent starts a thread that loads
-the four libraries. The game's sandbox can't see `/data`, and its filesystem
-only holds about 1.5 MB, so the payload copies one library at a time into
-the sandbox, the agent loads it, and the copy is deleted.
+the four libraries. The game's sandbox can't see `/data`, so the payload
+mounts `/data/astrobotvr2/libs` read-only into the sandbox (nullfs) while the
+agent loads them, and unmounts it after. Up to 1.0.1 the payload copied each
+library into the sandbox and deleted it after loading; the sandbox's files
+live in a tmpfs every sandbox shares, and loading from it could panic the
+kernel.
 
 Then the libraries need several things to look like they are in a PS5 app
 (`agent/ps5compat.c`). Each one is an import of one library pointed at a
