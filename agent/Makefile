@@ -8,7 +8,7 @@ CFLAGS := -target x86_64-unknown-freebsd12 -ffreestanding -fno-builtin -nostdlib
 	-fno-unwind-tables -mno-red-zone -std=gnu11 -fno-omit-frame-pointer
 SRCS := core.c hooks.c vr.c vr2.c gen1.c ps5compat.c mirror.c
 OBJS := $(SRCS:%.c=build/%.o)
-HDRS := agent.h psvr1.h vr.h vr2.h nids_gen.h hooks.inc imports.inc mirror_gcn.h
+HDRS := agent.h psvr1.h vr.h vr2.h nids_gen.h hooks.inc imports.inc mirror_gcn.h ../common/firmware.h
 
 all: build/agent.elf
 

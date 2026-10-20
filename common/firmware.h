@@ -1,0 +1,74 @@
+/* Firmware-specific addresses, one profile per supported firmware. The payload picks the
+ * profile for the running firmware and refuses any other. See docs/FIRMWARE-11.60.md.
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+#pragma once
+#include <stdint.h>
+
+struct astro_lib {
+  const char *name;
+  unsigned long size;
+  const char *sha256;
+};
+struct av_site {
+  uint64_t va;
+  uint8_t len;
+  uint8_t orig[8], patch[8];
+};
+struct astro_firmware {
+  unsigned version;
+  const char *name;
+  struct astro_lib libs[5]; /* last entry validates the unmodified VideoOut */
+  unsigned hmd_sdk_plt, hmd_shader_va;
+  uint8_t hmd_sdk_orig[6];
+  unsigned shader_src_dwords, shader_out_dwords;
+  unsigned vo_layout, vo_lookup, vo_release;
+  unsigned vo_flags[5];
+  struct av_site av[2];
+};
+
+static inline const struct astro_firmware *astro_firmware(unsigned version) {
+  static const struct astro_firmware profiles[] = {
+    {
+      .version = 0x1160, .name = "11.60",
+      .libs = {
+        {"libSceAgcDriver",174016,"8314b5d388445a3b9a23f787c1b752f84fd35887b9bb2af4def4d49c77bfab3c"},
+        {"libSceAgc",366552,"39a64567eb79fc2006fbb58ba9c218fbfbb790630b8183c77caf7ff6508a3d44"},
+        {"libSceHmd2",1870808,"67d16fd692cc19200bb37ed1aca8f76e1a55d4030d23d550c268fb63540f47cc"},
+        {"libSceVrTracker2",1378556,"32417df5c8712769a0250a2d051e4720eb8863c3a9a8a81ee494875d590b1bf1"},
+        {"libSceVideoOut",244964,"7d8628957d087962f851d779a0a58ee7149691bcbe00f3884cf1b0a67dd6f7a3"},
+      },
+      .hmd_sdk_plt = 0x112e00, .hmd_shader_va = 0x190f00,
+      .hmd_sdk_orig = {0xff,0x25,0xba,0x75,0x07,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x358d4, .vo_lookup = 0x10170, .vo_release = 0x10130,
+      .vo_flags = {0x3007c,0x30018,0x30080,0x30084,0x30088},
+      .av = {
+        {0x41733b,6,{0x0f,0x84,0xfd,0,0,0},{0x66,0x0f,0x1f,0x44,0,0}},
+        {0x431f68,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
+      },
+    },
+    {
+      .version = 0x1360, .name = "13.60",
+      .libs = {
+        {"libSceAgcDriver",174736,"1e0d8e258364c715672a73955fca24c113d5019c0230be1b723084631b81b0cd"},
+        {"libSceAgc",383048,"586444df9ee65eed7b084cd665103bca12ad9eca7c08faa2ad17fa758f3c97c5"},
+        {"libSceHmd2",853624,"8279dd7bbb3b6ed1a328ab6db08a4d88eb6d428c237ba6834c109f57af5cfbcf"},
+        {"libSceVrTracker2",1411164,"dfa09f5177d510dba3fda2beb9c8ee0efcda29205bea02ea0d3fcd8e6ad9b611"},
+        {0,0,0}, /* upstream did not record VideoOut's hash */
+      },
+      .hmd_sdk_plt = 0x67a30, .hmd_shader_va = 0x9cf00,
+      .hmd_sdk_orig = {0xff,0x25,0x82,0xc8,0x02,0},
+      .shader_src_dwords = 3501, .shader_out_dwords = 3853,
+      .vo_layout = 0x358d4, .vo_lookup = 0x10400, .vo_release = 0x103c0,
+      .vo_flags = {0x3007c,0x30018,0x30080,0x30084,0x30088},
+      .av = {
+        {0x41739b,6,{0x0f,0x84,0xfd,0,0,0},{0x66,0x0f,0x1f,0x44,0,0}},
+        {0x431ed8,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
+      },
+    },
+  };
+  for (unsigned i = 0; i < sizeof profiles / sizeof profiles[0]; ++i)
+    if (profiles[i].version == version)
+      return &profiles[i];
+  return 0;
+}

@@ -5,8 +5,8 @@
  *    sceKernelGetProsperoCompiledSdkVersion stub answering for itself (it fails in a PS4
  *    process and Hmd2's start fails with it), and fake-signed;
  *  - Hmd2's reprojection shader translated from RDNA to GCN (the game is a gen1 GPU context).
- * Only the FW 13.60 builds are accepted (their SHA-256 is checked): the agent's offsets into
- * them, and into libSceVideoOut and the AV control service, are for those builds.
+ * Only the firmware profiles in common/firmware.h are accepted (their SHA-256 is checked). Cached output is
+ * tied to the selected firmware so files prepared before an update cannot be reused.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "prepare.h"
 
@@ -25,21 +25,6 @@
 
 void say(const char *fmt, ...);
 
-struct lib {
-  const char *name;
-  unsigned long size;
-  const char *sha256; /* decrypted ELF, FW 13.60 */
-};
-
-static const struct lib k_libs[] = {
-    {"libSceAgcDriver", 174736, "1e0d8e258364c715672a73955fca24c113d5019c0230be1b723084631b81b0cd"},
-    {"libSceAgc", 383048, "586444df9ee65eed7b084cd665103bca12ad9eca7c08faa2ad17fa758f3c97c5"},
-    {"libSceHmd2", 853624, "8279dd7bbb3b6ed1a328ab6db08a4d88eb6d428c237ba6834c109f57af5cfbcf"},
-    {"libSceVrTracker2", 1411164, "dfa09f5177d510dba3fda2beb9c8ee0efcda29205bea02ea0d3fcd8e6ad9b611"},
-};
-
-#define HMD2_SDKVER_PLT 0x67a30 /* sceKernelGetProsperoCompiledSdkVersion's PLT stub */
-#define HMD2_SHADER_VA 0x9cf00  /* the reprojection compute shader, in Hmd2's data */
 #define PAID 0x3100000000000002ull
 
 static void hex(const unsigned char *d, char *out) {
@@ -82,9 +67,9 @@ static long va_to_off(const unsigned char *elf, unsigned long va, unsigned long 
   return -1;
 }
 
-static int build_shader(const unsigned char *hmd2, const char *dir) {
+static int build_shader(const unsigned char *hmd2, const char *dir, const struct astro_firmware *fw) {
   unsigned long avail = 0;
-  long off = va_to_off(hmd2, HMD2_SHADER_VA, &avail);
+  long off = va_to_off(hmd2, fw->hmd_shader_va, &avail);
   if (off < 0)
     return say("prepare: Hmd2 shader not found"), -1;
   static unsigned code[GCN_MAX_DWORDS];
@@ -93,6 +78,9 @@ static int build_shader(const unsigned char *hmd2, const char *dir) {
     say("prepare: shader translation failed: %s at dword %u", info.error, info.error_at);
     return -1;
   }
+  if (info.src_dwords != fw->shader_src_dwords || info.out_dwords != fw->shader_out_dwords)
+    return say("prepare: unexpected shader lengths for FW %s (%u -> %u)", fw->name,
+               info.src_dwords, info.out_dwords), -1;
   struct gcn_file h = {GCN_MAGIC, info.out_dwords, info.rsrc1_vgprs, info.rsrc1_sgprs};
   char path[256];
   snprintf(path, sizeof path, "%s/hmd2_gcn.bin", dir);
@@ -109,22 +97,33 @@ static int build_shader(const unsigned char *hmd2, const char *dir) {
   return 0;
 }
 
-int prepare(const char *dir) {
-  char libdir[256], path[256], gcn[256];
+int prepare(const char *dir, const struct astro_firmware *fw) {
+  if (!fw)
+    return -1;
+  char libdir[256], path[256], gcn[256], marker[256], expected[80], actual[80] = {0};
   snprintf(libdir, sizeof libdir, "%s/libs", dir);
   snprintf(gcn, sizeof gcn, "%s/hmd2_gcn.bin", dir);
+  snprintf(marker, sizeof marker, "%s/prepared", dir);
+  snprintf(expected, sizeof expected, "AstroBotVR2 cache v2 FW %s\n", fw->name);
   mkdir(dir, 0777);
   mkdir(libdir, 0777);
-  int have = access(gcn, R_OK) == 0;
+  int mf = open(marker, O_RDONLY);
+  ssize_t mn = mf >= 0 ? read(mf, actual, sizeof actual - 1) : -1;
+  if (mf >= 0)
+    close(mf);
+  int have = mn == (ssize_t)strlen(expected) && !strcmp(actual, expected) && access(gcn, R_OK) == 0;
   for (unsigned i = 0; i < 4 && have; i++) {
-    snprintf(path, sizeof path, "%s/%s.sprx", libdir, k_libs[i].name);
+    snprintf(path, sizeof path, "%s/%s.sprx", libdir, fw->libs[i].name);
     have = access(path, R_OK) == 0;
   }
   if (have)
     return 0;
+  unlink(marker); /* an interrupted build must never look complete */
   say("prepare: building the PS VR2 libraries and shader from this console's firmware");
-  for (unsigned i = 0; i < 4; i++) {
-    const struct lib *l = &k_libs[i];
+  for (unsigned i = 0; i < 5; i++) {
+    const struct astro_lib *l = &fw->libs[i];
+    if (!l->name)
+      continue;
     snprintf(path, sizeof path, "/system/common/lib/%s.sprx", l->name);
     int fd = open(path, O_RDONLY);
     if (fd < 0)
@@ -140,25 +139,28 @@ int prepare(const char *dir) {
     fself_sha256(elf, size, digest);
     hex(digest, hx);
     if (size != l->size || strcmp(hx, l->sha256) != 0) {
-      say("prepare: %s is not the FW 13.60 build (size %lu, sha256 %s): unsupported firmware",
-          l->name, (unsigned long)size, hx);
+      say("prepare: %s is not the FW %s build (size %lu, sha256 %s): unsupported firmware",
+          l->name, fw->name, (unsigned long)size, hx);
       munmap(elf, size);
       return -1;
+    }
+    if (i == 4) { /* VideoOut stays installed and unmodified; validate its layout only. */
+      munmap(elf, size);
+      continue;
     }
     unsigned char *e = (unsigned char *)elf;
     e[8] = 3; /* EI_ABIVERSION */
     if (!strcmp(l->name, "libSceHmd2")) {
-      long at = va_to_off(e, HMD2_SDKVER_PLT, 0);
-      static const unsigned char want[6] = {0xff, 0x25, 0x82, 0xc8, 0x02, 0x00};
+      long at = va_to_off(e, fw->hmd_sdk_plt, 0);
       /* mov dword [rdi], 0x08050001 ; xor eax, eax ; ret */
       static const unsigned char stub[16] = {0xc7, 0x07, 0x01, 0x00, 0x05, 0x08, 0x31, 0xc0,
                                              0xc3, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc};
-      if (at < 0 || memcmp(e + at, want, 6) != 0) {
+      if (at < 0 || memcmp(e + at, fw->hmd_sdk_orig, 6) != 0) {
         munmap(elf, size);
         return say("prepare: Hmd2's SDK version stub is not where expected"), -1;
       }
       memcpy(e + at, stub, 16);
-      if (build_shader(e, dir)) {
+      if (build_shader(e, dir, fw)) {
         munmap(elf, size);
         return -1;
       }
@@ -175,7 +177,7 @@ int prepare(const char *dir) {
     free(out);
     say("prepare: %s ready (%lu bytes)", path, (unsigned long)got);
   }
-  return 0;
+  return write_file(marker, expected, strlen(expected));
 }
 
 int load_gcn(const char *dir, struct gcn_file *h, unsigned *code, unsigned cap) {

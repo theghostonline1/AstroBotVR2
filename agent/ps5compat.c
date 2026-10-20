@@ -1,9 +1,10 @@
 /* The PS5 VR libraries (AgcDriver, Agc, Hmd2, VrTracker2) in a PS4 process. Each fix is an
  * import of one library pointed at a wrapper here; the game's own view of the system stays as it
- * was. Offsets into libSceVideoOut are for its FW 13.60 build (the payload refuses other
- * firmware).
+ * was. Offsets into libSceVideoOut come from the firmware profile the injector selected
+ * (common/firmware.h).
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "vr2.h"
+#include "../common/firmware.h"
 
 /* ---------------------------------------------------------------- PS5-side threads */
 /* VideoOut refuses a PS4 process the native output bus Hmd2 opens (0x200) and the PS5 pixel
@@ -90,9 +91,10 @@ static int sdk_version(u32 *out) {
 /* libSceVideoOut caches whether param.json lets the app change the output layout (attribute3
  * 0x400; data +0x358d4). EnableVrMode needs it. */
 void ps5compat_allow_vr_layout(void) {
+  const struct astro_firmware *fw = astro_firmware(astro_hdr.firmware);
   u64 base = vr2_module_base(vr2_find_module("libSceVideoOut.sprx"));
-  if (base)
-    *(volatile u32 *)(base + 0x358d4) = 1;
+  if (base && fw)
+    *(volatile u32 *)(base + fw->vo_layout) = 1;
 }
 
 /* ---------------------------------------------------------------- linear headset buffers */
@@ -109,15 +111,16 @@ static void set_buffer_attr2(u32 *attr, u64 format, u32 tiling, u32 w, u32 h, u6
 }
 
 static void enhance_port(int handle) {
+  const struct astro_firmware *fw = astro_firmware(astro_hdr.firmware);
   u64 vo = vr2_module_base(vr2_find_module("libSceVideoOut.sprx"));
-  if (!vo || !sceVideoOutEnhancedAttribute)
+  if (!vo || !fw || !sceVideoOutEnhancedAttribute)
     return;
   volatile u8 *g = (volatile u8 *)vo;
-  u32 a = *(volatile u32 *)(g + 0x3007c), b = *(volatile u32 *)(g + 0x30018);
-  u8 c = g[0x30080], d = g[0x30084], e = g[0x30088];
+  u32 a = *(volatile u32 *)(g + fw->vo_flags[0]), b = *(volatile u32 *)(g + fw->vo_flags[1]);
+  u8 c = g[fw->vo_flags[2]], d = g[fw->vo_flags[3]], e = g[fw->vo_flags[4]];
   sceVideoOutEnhancedAttribute(handle);
-  *(volatile u32 *)(g + 0x3007c) = a, *(volatile u32 *)(g + 0x30018) = b;
-  g[0x30080] = c, g[0x30084] = d, g[0x30088] = e;
+  *(volatile u32 *)(g + fw->vo_flags[0]) = a, *(volatile u32 *)(g + fw->vo_flags[1]) = b;
+  g[fw->vo_flags[2]] = c, g[fw->vo_flags[3]] = d, g[fw->vo_flags[4]] = e;
 }
 
 static int register_buffers2(int handle, int set, int start, void **bufs, int num, const void *attr,
@@ -130,9 +133,10 @@ static int register_buffers2(int handle, int set, int start, void **bufs, int nu
     /* the pitch VideoOut chose is in its copy of the attribute: port +0x248 + set * 0x108,
      * +0xa0 attribute, +0xb4 pitch (ports looked up and released with sub_10400/sub_103c0) */
     u64 vo = vr2_module_base(vr2_find_module("libSceVideoOut.sprx"));
-    void *(*lookup)(int) = (void *(*)(int))(vo + 0x10400);
-    void (*release)(void *) = (void (*)(void *))(vo + 0x103c0);
-    void *wr = vo ? lookup(handle) : 0;
+    const struct astro_firmware *fw = astro_firmware(astro_hdr.firmware);
+    void *(*lookup)(int) = fw ? (void *(*)(int))(vo + fw->vo_lookup) : 0;
+    void (*release)(void *) = fw ? (void (*)(void *))(vo + fw->vo_release) : 0;
+    void *wr = vo && lookup ? lookup(handle) : 0;
     if (wr) {
       const u32 *rec = (const u32 *)(*(u8 **)wr + 0x248 + (u64)set * 0x108 + 0xa0);
       if (rec[5] >= rec[3] && rec[5] <= 8192)

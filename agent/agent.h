@@ -70,8 +70,9 @@ struct agent_header {
   void *unbound_stub; /* what CMD_STUB points unbound imports at */
   struct agent_gcn *gcn;
   u32 ipd_um; /* written by the injector: the eye distance saved by CMD_SAVE_IPD, 0 = none */
-  u32 pad;
+  u32 firmware; /* injector-selected profile, formerly padding; header size is unchanged */
 };
+extern struct agent_header astro_hdr;
 
 struct size_align {
   u64 size, align;

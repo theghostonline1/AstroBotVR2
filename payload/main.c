@@ -44,10 +44,10 @@
 #include "prepare.h"
 static struct gcn_file g_gcn;
 static unsigned g_gcn_code[GCN_MAX_DWORDS];
+static const struct astro_firmware *g_fw;
 #define PAGE 0x4000
 #define LOG_SIZE (256 * 1024)
 #define AGENT_MAGIC 0x32524f5254534100ull
-#define EBOOT_BASE 0x400000
 
 extern const uint8_t agent_elf[];
 extern const uint8_t agent_elf_end[];
@@ -73,7 +73,7 @@ struct a_header {
   uint32_t vr_persist, pad2;
   uint64_t unbound_stub;
   uint64_t gcn; /* struct agent_gcn: the GCN reprojection shader goes here */
-  uint32_t ipd_um, pad3; /* the eye distance kept from an earlier session (OUT_DIR/ipd) */
+  uint32_t ipd_um, firmware;
 };
 struct a_shared_head {
   uint64_t log_wpos;
@@ -81,6 +81,8 @@ struct a_shared_head {
   uint64_t cmd_arg[4];
   uint32_t cmd_ack, repatch;
 };
+_Static_assert(sizeof(struct a_header) == 96, "agent header ABI");
+_Static_assert(offsetof(struct a_header, firmware) == 92, "agent firmware field ABI");
 
 static uint64_t g_base;    /* agent base in the game */
 static uint8_t *g_mirror;  /* local copy of the agent image */
@@ -216,6 +218,26 @@ struct import_slot {
 static struct import_slot *g_slots;
 static int g_nslots;
 
+/* eboot is handle 0. Some launch environments randomize its image base (observed
+ * at 0x43be8000 on 11.60); use the loader's mapbase for code, GOT and entry alike. */
+static uint64_t eboot_mapbase(pid_t pid) {
+  intptr_t proc = kernel_get_proc(pid);
+  uint64_t obj = 0;
+  if (!proc || kernel_copyout(proc + 0x3e8, &obj, 8) != 0)
+    return 0;
+  for (int i = 0; obj && i < 300; ++i) {
+    uint64_t o[8];
+    if (kernel_copyout(obj, o, sizeof o) != 0)
+      return 0;
+    if (o[0x28 / 8] == 0) {
+      uint64_t base = o[0x30 / 8];
+      return base >= 0x10000 && (base >> 47) == 0 ? base : 0;
+    }
+    obj = o[0];
+  }
+  return 0;
+}
+
 static int read_eboot_imports(pid_t pid) {
   intptr_t proc = kernel_get_proc(pid);
   uint64_t obj = 0;
@@ -248,7 +270,7 @@ static int read_eboot_imports(pid_t pid) {
         if (n > 15)
           n = 15;
         memcpy(g_slots[k].nid, name, n);
-        g_slots[k].slot = EBOOT_BASE + r->r_offset;
+        g_slots[k].slot = *(uint64_t *)&o[0x30] + r->r_offset;
       }
       free(sym);
       free(str);
@@ -426,6 +448,7 @@ static int load_agent(pid_t pid) {
     say("agent: no header");
     return -1;
   }
+  hdr->firmware = g_fw->version;
   say("agent: %d relocations, header at +0x%lx, %u imports", nrel, (long)hdr_va, hdr->nimports);
   FILE *ipd = fopen(OUT_DIR "/ipd", "r");
   if (ipd) {
@@ -770,7 +793,9 @@ static void check_other_astro(pid_t pid) {
   if (!strcasestr(title, "astro bot"))
     return;
   uint8_t code[9] = {0};
-  kernel_proc_copyout(pid, EBOOT_BASE + 0xc48320, code, sizeof code);
+  uint64_t base = eboot_mapbase(pid);
+  if (!base || kernel_proc_copyout(pid, base + 0xc48320, code, sizeof code) != 0)
+    return;
   say("%s (%s, version %s) is not the build this payload knows: code %02x %02x %02x %02x", title,
       tid, ver, code[0], code[1], code[2], code[3]);
   const char *v = ver[0] == '0' && ver[1] ? ver + 1 : ver; /* "01.00" -> "1.00" */
@@ -808,7 +833,8 @@ static pid_t find_astro(pid_t skip) {
     uint8_t code[9];
     if (pid == skip || strcmp(name, "eboot.bin") != 0)
       continue;
-    if (kernel_proc_copyout(pid, EBOOT_BASE + 0xc48320, code, sizeof code) == 0 &&
+    uint64_t base = eboot_mapbase(pid);
+    if (base && kernel_proc_copyout(pid, base + 0xc48320, code, sizeof code) == 0 &&
         memcmp(code, k_recentre_100, sizeof code) == 0)
       found = pid;
     else
@@ -853,24 +879,17 @@ static int game_alive(pid_t pid, intptr_t proc) {
   return kill(pid, 0) == 0 && kernel_get_proc(pid) == proc;
 }
 
-/* The AV control service (SceSysAvControl.elf, FW 13.60, image at VA 0x400000) refuses the PS VR2
- * output for a PS4 (BC) title in two places. Both are patched while Astro Bot runs and restored
- * when the game ends or this injector exits.
+/* The AV control service (SceSysAvControl.elf, image at VA 0x400000) refuses the PS VR2 output
+ * for a PS4 (BC) title in two places. Both are patched while Astro Bot runs and restored when the
+ * game ends or this injector exits. Addresses below are FW 13.60's; each firmware profile
+ * (common/firmware.h) carries its own sites and original bytes, checked before patching.
  * 1. Its layout handler rejects the VR layout ("param.json does not have flags") by one branch,
  *    `je 0x41749e` at 0x41739b: replaced by a 6-byte NOP so it falls through to the accept path.
  * 2. checkVideoModeForChangeOutput (0x431e70) then refuses the VR video mode (res 0xe1ffffff,
  *    2040p 119.88 Hz) against the app's capability flags (AvManager:5387, 0x802a000e). After its
  *    "is this mode valid at all" check, `xor eax,eax; jmp 0x431f64` at 0x431ed8 returns 0. */
-struct av_site {
-  uint64_t va;
-  uint8_t len;
-  uint8_t orig[8], patch[8];
-};
-static const struct av_site k_av_sites[] = {
-    {0x41739b, 6, {0x0f, 0x84, 0xfd, 0x00, 0x00, 0x00}, {0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00}},
-    {0x431ed8, 7, {0x4c, 0x89, 0xe7, 0x4c, 0x89, 0xfe, 0xe8}, {0x31, 0xc0, 0xe9, 0x85, 0x00, 0x00, 0x00}},
-};
-#define AV_NSITES (sizeof k_av_sites / sizeof k_av_sites[0])
+#define k_av_sites (g_fw->av)
+#define AV_NSITES 2u
 static pid_t g_av_pid = -1;
 static int g_av_patched;
 
@@ -927,7 +946,99 @@ static void patch_av_service(void) {
   say("avservice: pid %d VR layout and output-mode gates opened", g_av_pid);
 }
 
+/* FW 11.60: the AV service builds its per-app record (pid, appid, flags; 12 bytes) once, at
+ * launch, before attribute3 is marked above, so it sees a PS VR1 title (flag 0x200000, no 0x10)
+ * and keeps the headset in the cinematic USB layout. Once the game runs, the record for its pid
+ * is found in the service's writable memory and changed to a PS VR2 title: 0x200000 cleared,
+ * 0x10 set (the two bits that differ from a native PS VR2 title's record, besides an unrelated
+ * SDK-version bit). Only that one record is touched and it disappears with the app. The service
+ * is not patched for this and nothing is persisted. Returns 1 once a record was changed. */
+#define AVREC_VR1 0x200000u
+#define AVREC_VR2 0x10u
+static int g_avrec_done;
+
+#define AVREC_MAX 2 /* the service keeps two copies of the record (its data and its heap) */
+
+static int av_mark_vr2_record(pid_t game) {
+  /* On FW 13.60 marking attribute3 is enough, so its record is left alone. */
+  if (g_avrec_done || g_av_pid < 0 || g_fw->version != 0x1160)
+    return g_avrec_done;
+  struct {
+    uint64_t va;
+    uint32_t appid, flags;
+  } cand[AVREC_MAX + 1];
+  int mib[4] = {1, 14, 32, g_av_pid}; /* KERN_PROC_VMMAP */
+  size_t size = 0;
+  if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0 || !size) {
+    say("avrecord: vmmap query failed (errno %d)", errno);
+    return 0;
+  }
+  size += size / 4;
+  uint8_t *map = malloc(size);
+  static uint8_t chunk[0x100000 + 16];
+  if (!map || sysctl(mib, 4, map, &size, NULL, 0) != 0) {
+    free(map);
+    say("avrecord: vmmap read failed (errno %d)", errno);
+    return 0;
+  }
+  int hits = 0;
+  unsigned long scanned = 0;
+  for (uint8_t *e = map; e + 64 <= map + size;) {
+    int es = *(int *)e;
+    if (es <= 0)
+      break;
+    uint64_t start = *(uint64_t *)(e + 8), end = *(uint64_t *)(e + 16);
+    int prot = *(int *)(e + 56);
+    e += es;
+    if ((prot & 3) != 3 || end <= start || end - start > 0x10000000 || scanned > 0x20000000)
+      continue;
+    for (uint64_t a = start; a < end; a += 0x100000) {
+      size_t n = end - a > 0x100000 ? 0x100000 : (size_t)(end - a);
+      size_t rd = n + 16 < end - a ? n + 16 : (size_t)(end - a);
+      if (kernel_proc_copyout(g_av_pid, a, chunk, rd) != 0)
+        continue;
+      scanned += n;
+      for (size_t o = 0; o + 12 <= rd && o < n; o += 4) {
+        uint32_t pid = *(uint32_t *)(chunk + o), fl = *(uint32_t *)(chunk + o + 8);
+        if (pid != (uint32_t)game || (fl & 0x2e0000) != 0x2e0000 || !(fl & AVREC_VR1) ||
+            (fl & AVREC_VR2))
+          continue;
+        if (hits <= AVREC_MAX)
+          cand[hits].va = a + o + 8, cand[hits].appid = *(uint32_t *)(chunk + o + 4),
+          cand[hits].flags = fl;
+        hits++;
+      }
+    }
+  }
+  free(map);
+  if (!hits) {
+    say("avrecord: no record for pid %d in %lu bytes", game, scanned);
+    return 0;
+  }
+  /* Nothing is written unless every match is the same app's record: a stray match elsewhere in
+   * the service would otherwise be corrupted. */
+  int same = hits <= AVREC_MAX;
+  for (int i = 1; same && i < hits; i++)
+    same = cand[i].appid == cand[0].appid && cand[i].flags == cand[0].flags;
+  if (!same) {
+    say("avrecord: %d candidate records for pid %d disagree or are too many, not changed", hits,
+        game);
+    g_avrec_done = 1; /* don't rescan: the result would be the same */
+    return 0;
+  }
+  for (int i = 0; i < hits; i++) {
+    uint32_t want = (cand[i].flags & ~AVREC_VR1) | AVREC_VR2, back = 0;
+    kernel_proc_copyin(g_av_pid, &want, cand[i].va, 4);
+    kernel_proc_copyout(g_av_pid, cand[i].va, &back, 4);
+    say("avrecord: pid %d record at 0x%lx (appid 0x%x): flags 0x%x -> 0x%x", game,
+        (unsigned long)(cand[i].va - 8), cand[i].appid, cand[i].flags, back);
+  }
+  g_avrec_done = 1;
+  return 1;
+}
+
 static void restore_av_service(void) {
+  g_avrec_done = 0;
   if (!g_av_patched || g_av_pid < 0)
     return;
   if (kill(g_av_pid, 0) != 0) {
@@ -1198,7 +1309,8 @@ static uint64_t eboot_entry(pid_t pid) {
     if (ph->p_type == PT_LOAD && ph->p_vaddr < lo)
       lo = ph->p_vaddr;
   }
-  return lo == ~0ull ? 0 : EBOOT_BASE + eh->e_entry - lo;
+  uint64_t base = eboot_mapbase(pid);
+  return !base || lo == ~0ull ? 0 : base + eh->e_entry - lo;
 }
 
 /* The game is attached and stopped. 0 = the agent is in (the game stays stopped), 1 = the entry
@@ -1393,6 +1505,8 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
       kernel_proc_copyin(pid, &zero, shared + offsetof(struct a_shared_head, repatch), 4);
     }
     if (ticks % 25 == 24) {
+      if (!g_avrec_done && g_av_patched && ticks < 25 * 20)
+        av_mark_vr2_record(pid);
       repatch(pid); /* the loader may bind the game's imports after the hooks went in */
       if (ctl_quit_requested()) {
         say("a newer injector took over");
@@ -1409,11 +1523,13 @@ int main(void) {
   mkdir(OUT_DIR, 0777);
   g_logf = fopen(OUT_DIR "/agent.log", "a");
   unsigned fw = kernel_get_fw_version() >> 16;
-  if (fw != 0x1360) {
-    notify("AstroBotVR2 needs firmware 13.60. This console is on %x.%02x.", fw >> 8, fw & 0xff);
+  g_fw = astro_firmware(fw);
+  if (!g_fw) {
+    notify("AstroBotVR2 needs firmware 11.60 or 13.60. This console is on %x.%02x.", fw >> 8, fw & 0xff);
     return 1;
   }
-  if (prepare(OUT_DIR) != 0 || load_gcn(OUT_DIR, &g_gcn, g_gcn_code, GCN_MAX_DWORDS) != 0) {
+  say("firmware %s", g_fw->name);
+  if (prepare(OUT_DIR, g_fw) != 0 || load_gcn(OUT_DIR, &g_gcn, g_gcn_code, GCN_MAX_DWORDS) != 0) {
     notify("AstroBotVR2: the PS VR2 files couldn't be built. Details in " OUT_DIR "/agent.log.");
     return 1;
   }
