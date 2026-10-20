@@ -94,6 +94,11 @@ static int restore_game_tsharp(u32 *t) {
     if (g_game_tsharp[i][0] == t[0] && (g_game_tsharp[i][1] & 0xff) == (t[1] & 0xff) &&
         (t[3] >> 28) == (g_game_tsharp[i][3] >> 28)) {
       memcpy(t, g_game_tsharp[i], 32);
+      /* The game's eye textures are sRGB-encoded, and Hmd2's reprojection writes what it samples
+       * straight into the headset buffer: sampled as sRGB (decoded to linear) they come out far
+       * too dark. Read the raw encoded values, as the TV mirror does. */
+      if (((t[1] >> 26) & 0xf) == 9) /* NUM_FORMAT SRGB -> UNORM */
+        t[1] &= ~(0xfu << 26);
       return 1;
     }
   return 0;
