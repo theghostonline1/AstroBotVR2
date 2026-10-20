@@ -16,7 +16,9 @@ AstroBotVR2 has two parts:
 - **the agent** (`agent/`), freestanding code that runs inside the game. It
   answers the game's PS VR calls and drives PS VR2.
 
-All offsets below are for firmware 13.60 and Astro Bot 1.00 (CUSA12392).
+All offsets below are for firmware 13.60 and Astro Bot 1.00 (CUSA12392). Each
+supported firmware's own values are in `common/firmware.h`; what differs on
+11.60 is in [FIRMWARE-11.60.md](FIRMWARE-11.60.md).
 
 ## 1. First run: preparing the PS VR2 libraries
 
@@ -33,9 +35,10 @@ own firmware (`payload/prepare.c`):
 4. The result is wrapped as a fake-signed SELF (the SDK's `make_fself.py`
    format, written by `fself.c`), which kstuff lets the game load.
 
-Each decrypted library is checked against the SHA-256 of its 13.60 build
-before it is changed, so a different firmware fails cleanly instead of
-producing a broken file.
+Each decrypted library is checked against the SHA-256 of its build for the
+running firmware before it is changed, so an unknown firmware fails cleanly
+instead of producing a broken file. The prepared files are tagged with the
+firmware they were built for, and rebuilt after a firmware change.
 
 The same step translates Hmd2's reprojection shader (see section 5) and
 writes it to `/data/astrobotvr2/hmd2_gcn.bin`.
