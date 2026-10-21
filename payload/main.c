@@ -946,7 +946,7 @@ static void patch_av_service(void) {
   say("avservice: pid %d VR layout and output-mode gates opened", g_av_pid);
 }
 
-/* FW 11.60: the AV service builds its per-app record (pid, appid, flags; 12 bytes) once, at
+/* FW 11.40/11.60 (av_record): the AV service builds its per-app record (pid, appid, flags; 12 bytes) once, at
  * launch, before attribute3 is marked above, so it sees a PS VR1 title (flag 0x200000, no 0x10)
  * and keeps the headset in the cinematic USB layout. Once the game runs, the record for its pid
  * is found in the service's writable memory and changed to a PS VR2 title: 0x200000 cleared,
@@ -961,7 +961,7 @@ static int g_avrec_done;
 
 static int av_mark_vr2_record(pid_t game) {
   /* On FW 13.60 marking attribute3 is enough, so its record is left alone. */
-  if (g_avrec_done || g_av_pid < 0 || g_fw->version != 0x1160)
+  if (g_avrec_done || g_av_pid < 0 || !g_fw->av_record)
     return g_avrec_done;
   struct {
     uint64_t va;
@@ -1525,7 +1525,7 @@ int main(void) {
   unsigned fw = kernel_get_fw_version() >> 16;
   g_fw = astro_firmware(fw);
   if (!g_fw) {
-    notify("AstroBotVR2 needs firmware 11.60 or 13.60. This console is on %x.%02x.", fw >> 8, fw & 0xff);
+    notify("AstroBotVR2 needs firmware 11.40, 11.60 or 13.60. This console is on %x.%02x.", fw >> 8, fw & 0xff);
     return 1;
   }
   say("firmware %s", g_fw->name);

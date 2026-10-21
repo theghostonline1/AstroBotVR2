@@ -4,6 +4,10 @@ AstroBotVR2 runs on 11.60 as well as 13.60: immersive in the headset, with
 head tracking, on a console on 11.60 with Astro Bot CUSA12392 v1.00. This page
 lists what differs from the 13.60 walkthrough in [HOW-IT-WORKS.md](HOW-IT-WORKS.md).
 
+11.40 is the same as 11.60 here: its libraries are different builds (their own
+hashes in the profile) but every offset in the 11.60 profile matches, checked in
+11.40 dumps of the five libraries and the AV control service.
+
 ## Firmware profiles
 
 Everything that depends on the firmware is in one place, `common/firmware.h`:

@@ -24,10 +24,33 @@ struct astro_firmware {
   unsigned vo_layout, vo_lookup, vo_release;
   unsigned vo_flags[5];
   struct av_site av[2];
+  int av_record; /* the AV service records the app as PS VR1 at launch: fix its record (main.c) */
 };
 
 static inline const struct astro_firmware *astro_firmware(unsigned version) {
   static const struct astro_firmware profiles[] = {
+    {
+      /* Same layout as 11.60 (every offset below checked in 11.40 dumps from scrdcow), only
+       * the library builds differ. */
+      .version = 0x1140, .name = "11.40",
+      .libs = {
+        {"libSceAgcDriver",174016,"bf34d63ead8c61f4ec999bd0ccebe83de6d242a86ee78ac9e8886ea135229dd4"},
+        {"libSceAgc",366552,"17b03d5c5c103fd5d6734e727b353f0c8fa6f2d35eb576a9e23720ad7a4e90ad"},
+        {"libSceHmd2",1870808,"c058b0e006a7da39e656cfdc8539f4f3e4ee6e02569a06fff88171453f4d86ef"},
+        {"libSceVrTracker2",1378556,"4584bafd9a68d46024c9b0130be45ff3ba5d9c81a66bd3f36f9194bcc4334096"},
+        {"libSceVideoOut",244964,"c6cb87eccbe0ed14ca9ef40870fe690036f9122ce395c4385bd86f496817397d"},
+      },
+      .hmd_sdk_plt = 0x112e00, .hmd_shader_va = 0x190f00,
+      .hmd_sdk_orig = {0xff,0x25,0xba,0x75,0x07,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x358d4, .vo_lookup = 0x10170, .vo_release = 0x10130,
+      .vo_flags = {0x3007c,0x30018,0x30080,0x30084,0x30088},
+      .av = {
+        {0x41733b,6,{0x0f,0x84,0xfd,0,0,0},{0x66,0x0f,0x1f,0x44,0,0}},
+        {0x431f68,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
+      },
+      .av_record = 1,
+    },
     {
       .version = 0x1160, .name = "11.60",
       .libs = {
@@ -46,6 +69,7 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
         {0x41733b,6,{0x0f,0x84,0xfd,0,0,0},{0x66,0x0f,0x1f,0x44,0,0}},
         {0x431f68,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
       },
+      .av_record = 1,
     },
     {
       .version = 0x1360, .name = "13.60",

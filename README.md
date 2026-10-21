@@ -41,8 +41,8 @@ Known limits:
   or without updates) is recognised. Other versions and regions are not
   supported yet. If you start one, a notification tells you which copy it
   found.
-- Only **firmware 13.60 and 11.60** (see [docs/FIRMWARE-11.60.md](docs/FIRMWARE-11.60.md)
-  for what 11.60 needs). Firmware from before PS VR2 came out (like 4.03)
+- Only **firmware 13.60, 11.60 and 11.40** (see [docs/FIRMWARE-11.60.md](docs/FIRMWARE-11.60.md)
+  for what 11.60 and 11.40 need). Firmware from before PS VR2 came out (like 4.03)
   doesn't have the PS VR2 parts of the system at all, so it can't work there.
 - Only Astro Bot. Other PS VR games each need their own work.
 - The controller has no position tracking (PS VR used the light bar for that),
@@ -53,7 +53,7 @@ Known limits:
 
 ## Requirements
 
-- A PS5 on firmware 13.60 or 11.60, jailbroken, with kstuff (the payload loads
+- A PS5 on firmware 13.60, 11.60 or 11.40, jailbroken, with kstuff (the payload loads
   fake-signed system libraries into the game) and an ELF payload loader
   (Payload Manager, etaHEN or elfldr on port 9021)
 - Astro Bot Rescue Mission, CUSA12392 v1.00, installed
