@@ -107,6 +107,17 @@ attach to an issue).
 Sending the payload again replaces the copy that's running. It is safe to do
 while the game is open: the new copy carries on with the game as it is.
 
+## Other firmware and game versions
+
+Every firmware needs its own profile. To get yours added, send me decrypted
+dumps from that firmware of `libSceHmd2.sprx`, `libSceVrTracker2.sprx`,
+`libSceVideoOut.sprx`, `libSceAgc.sprx` and `libSceAgcDriver.sprx` (all in
+`/system/common/lib`) and `SceSysAvControl.elf`. For another version or region
+of the game, send the `eboot.bin` and `sce_sys/param.sfo` from your dump and the
+notification it shows. Send them to me in a DM on Discord, not in a public channel or an issue.
+
+To help test, pick the Tester role and your firmware in Channels & Roles on [Discord](https://discord.gg/PU9Er858Qp), then post in #astrobot-vr2-testing.
+
 ## Building
 
 Needs the [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk), LLVM
