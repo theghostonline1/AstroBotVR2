@@ -14,3 +14,7 @@ struct gcn_file {
 /* Builds the four libraries in <dir>/libs and <dir>/hmd2_gcn.bin if they are missing. 0 = ready. */
 int prepare(const char *dir, const struct astro_firmware *fw);
 int load_gcn(const char *dir, struct gcn_file *h, unsigned *code, unsigned cap);
+
+/* Firmware without a complete profile: decrypts the files a profile is made from into <dir>
+ * (the five libraries and the AV control service). Returns how many of the six were saved. */
+int dump_firmware(const char *dir);

@@ -39,6 +39,36 @@ change or after updating from an older AstroBotVR2.
 The agent learns the firmware through its header: the padding word after
 `ipd_um` now holds it. The header's size and layout are unchanged.
 
+## Older firmware: 5.50, 7.61, 8.40
+
+The same profile, worked out from dumps people sent. None of these has run on
+a console yet.
+
+| | 5.50 | 7.61 | 8.40 |
+|---|---|---|---|
+| libSceHmd2 SDK-version PLT stub | `0xf4f20` | `0x10d8a0` | `0x117460` |
+| Hmd2 reprojection shader | `0x16cf00` (4524 -> 4943) | `0x189000` (3616 -> 3861) | `0x195000` (3526 -> 3878) |
+| libSceVideoOut port lookup / release | `0xe620` / `0xe5e0` | `0xf990` / `0xf950` | `0xfb50` / `0xfb10` |
+| libSceVideoOut layout permission | `0x314e4` | `0x35624` | `0x35664` |
+| AV service layout-handler branch | `0x40d959` | not yet | not yet |
+| AV service video-mode check | `0x429744` | not yet | not yet |
+
+- Before 9.00, `sceVideoOutEnhancedAttribute` sets only the port's own fields,
+  with no globals to put back, so `vo_flags` is 0 there.
+- 7.61's shader has one image sample in the gfx10 NSA form (address registers
+  anywhere). The translator copies those addresses into its scratch VGPRs and
+  writes a plain gfx7 MIMG. It also needed `s_cmp_eq_i32` and `s_cmp_lg_i32`.
+  The 13.60, 11.x and 8.40 shaders come out byte for byte as before.
+- 5.50's AV service is built differently. Its layout check is a short `je`
+  (made a `jmp`), and the video-mode check returns through its own exit, which
+  loads the stack-guard pointer the epilogue reads: `xor r12d, r12d` and a short
+  jump there.
+- The 7.61 and 8.40 AV service files came encrypted, so those two profiles have
+  no AV sites. On a profile like that, or on any firmware without one, the
+  payload doesn't start: it decrypts the five libraries and
+  `/SceSysAvControl.elf` into `/data/astrobotvr2/firmware-<version>` and says so
+  in a notification, so the files can be sent over.
+
 ## The game's image base
 
 On 13.60 the game's `eboot.bin` was always mapped at `0x400000`. On 11.60 it

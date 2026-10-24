@@ -1524,8 +1524,17 @@ int main(void) {
   g_logf = fopen(OUT_DIR "/agent.log", "a");
   unsigned fw = kernel_get_fw_version() >> 16;
   g_fw = astro_firmware(fw);
-  if (!g_fw) {
-    notify("AstroBotVR2 needs firmware 11.40, 11.60, 12.40 or 13.60. This console is on %x.%02x.", fw >> 8, fw & 0xff);
+  if (!g_fw || !g_fw->av[0].va) {
+    /* Not supported yet, or the AV control service of this firmware is still missing: save
+     * what a profile is made from, decrypted, so the user can send it over. */
+    char dir[64];
+    snprintf(dir, sizeof dir, OUT_DIR "/firmware-%x.%02x", fw >> 8, fw & 0xff);
+    if (dump_firmware(dir) == 6)
+      notify("AstroBotVR2 doesn't support firmware %x.%02x yet. Send the files in %s to theghostonline to get it added.",
+             fw >> 8, fw & 0xff, dir);
+    else
+      notify("AstroBotVR2 doesn't support firmware %x.%02x yet, and its files couldn't all be saved. Details in " OUT_DIR "/agent.log.",
+             fw >> 8, fw & 0xff);
     return 1;
   }
   say("firmware %s", g_fw->name);

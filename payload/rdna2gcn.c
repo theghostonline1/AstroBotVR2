@@ -116,7 +116,9 @@ static int decode(const u32 *in, u32 n, struct insn *ins, u32 *count, const char
       x->len = 2;
     } else if ((w >> 26) == 0x3c) {
       x->fmt = MIMG;
-      x->len = 2;
+      x->len = 2 + ((w >> 1) & 3); /* NSA: one more dword per four extra address VGPRs */
+      if (x->len > 3)
+        return *why = "MIMG NSA with more than 4 extra addresses", -1;
     } else if ((w >> 26) == 0x38) {
       x->fmt = MUBUF;
       x->len = 2;
@@ -480,14 +482,22 @@ static int xlate(struct out *o, const struct ctx *c, const struct insn *x, const
     u32 dim = (w >> 3) & 7;
     if (dim > 1)
       return *why = "MIMG dimension other than 1D/2D", -1;
-    if (((w >> 1) & 3) != 0)
-      return *why = "MIMG NSA", -1;
     u32 op = (w >> 18) & 0x7f;
     if (!(m = map_op(MIMG, op, why)))
       return -1;
+    u32 w1 = x->w[1];
+    if (x->len == 3) {
+      /* NSA (gfx10 addresses in any VGPRs): gfx7 needs them consecutive, so copy them to the
+       * scratch VGPRs first. 1D/2D: one address per dimension, as below. */
+      for (u32 k = 0; k <= dim; k++) {
+        u32 a = k ? (x->w[2] >> (8 * (k - 1))) & 0xff : w1 & 0xff;
+        e_vop1(o, G7_VOP1_V_MOV_B32, c->sv[k] - 256, 256 + a, 0);
+      }
+      w1 = (w1 & ~0xffu) | (c->sv[0] - 256);
+    }
     u32 g7 = w & ~((7u << 3) | (3u << 1) | (1u << 7) | (0x7fu << 18));
     emit(o, g7 | (m->g7 << 18));
-    emit(o, x->w[1]);
+    emit(o, w1);
     break;
   }
   case MUBUF: {
@@ -711,7 +721,11 @@ static u32 max_regs(const struct insn *ins, u32 n, u32 *max_s) {
       u32 dm = (w >> 8) & 0xf, nd = 0;
       for (int b = 0; b < 4; b++)
         nd += (dm >> b) & 1;
-      VR((x->w[1] & 0xff) + ((w >> 3) & 7)); /* 1D: one address VGPR, 2D: two */
+      if (x->len == 3) /* NSA: each address VGPR on its own */
+        for (u32 k = 0; k <= ((w >> 3) & 7); k++)
+          VR(k ? (x->w[2] >> (8 * (k - 1))) & 0xff : x->w[1] & 0xff);
+      else
+        VR((x->w[1] & 0xff) + ((w >> 3) & 7)); /* 1D: one address VGPR, 2D: two */
       VR(((x->w[1] >> 8) & 0xff) + (nd ? nd : 1) - 1);
       S((((x->w[1] >> 16) & 0x1f) * 4) + 7);
       S((((x->w[1] >> 21) & 0x1f) * 4) + 3);

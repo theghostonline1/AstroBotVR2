@@ -120,7 +120,7 @@ for n in ("s_add_i32", "s_add_u32", "s_sub_i32", "s_cselect_b32", "s_bfm_b32", "
 for n in ("s_and_b64", "s_cselect_b64", "s_nor_b64", "s_or_b64", "s_andn2_b64", "s_orn2_b64"):
     add("SOP2", n, n + " s[0:1], s[2:3], s[4:5]")
 add10("SOP2", "s_mul_hi_u32", "s_mul_hi_u32 s0, s1, s2")
-for n in ("s_cmp_eq_u32", "s_cmp_lg_u32", "s_cmp_ge_u32", "s_cmp_gt_u32", "s_cmp_le_u32",
+for n in ("s_cmp_eq_u32", "s_cmp_lg_u32", "s_cmp_eq_i32", "s_cmp_lg_i32", "s_cmp_ge_u32", "s_cmp_gt_u32", "s_cmp_le_u32",
           "s_cmp_lt_u32", "s_cmp_ge_i32", "s_cmp_gt_i32", "s_cmp_le_i32", "s_cmp_lt_i32"):
     add("SOPC", n, n + " s0, s1")
 for n in ("s_movk_i32", "s_addk_i32"):

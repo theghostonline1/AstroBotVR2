@@ -62,6 +62,10 @@ enum fmt { SOP1, SOP2, SOPC, SOPK, SOPP, SMEM, VOP1, VOP2, VOPC, VOP3, MIMG, MUB
 #define G7_SOPC_S_CMP_EQ_U32 0x6
 #define G10_SOPC_S_CMP_LG_U32 0x7
 #define G7_SOPC_S_CMP_LG_U32 0x7
+#define G10_SOPC_S_CMP_EQ_I32 0x0
+#define G7_SOPC_S_CMP_EQ_I32 0x0
+#define G10_SOPC_S_CMP_LG_I32 0x1
+#define G7_SOPC_S_CMP_LG_I32 0x1
 #define G10_SOPC_S_CMP_GE_U32 0x9
 #define G7_SOPC_S_CMP_GE_U32 0x9
 #define G10_SOPC_S_CMP_GT_U32 0x8
@@ -577,6 +581,8 @@ static const struct opmap k_ops[] = {
   {SOP2, 2, 0, 0, 0x17, 0x17}, /* s_orn2_b64 */
   {SOPC, 1, 0, 0, 0x6, 0x6}, /* s_cmp_eq_u32 */
   {SOPC, 1, 0, 0, 0x7, 0x7}, /* s_cmp_lg_u32 */
+  {SOPC, 1, 0, 0, 0x0, 0x0}, /* s_cmp_eq_i32 */
+  {SOPC, 1, 0, 0, 0x1, 0x1}, /* s_cmp_lg_i32 */
   {SOPC, 1, 0, 0, 0x9, 0x9}, /* s_cmp_ge_u32 */
   {SOPC, 1, 0, 0, 0x8, 0x8}, /* s_cmp_gt_u32 */
   {SOPC, 1, 0, 0, 0xb, 0xb}, /* s_cmp_le_u32 */

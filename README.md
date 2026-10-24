@@ -41,9 +41,11 @@ Known limits:
   or without updates) is recognised. Other versions and regions are not
   supported yet. If you start one, a notification tells you which copy it
   found.
-- Only **firmware 13.60, 12.40, 11.60 and 11.40** (see [docs/FIRMWARE-11.60.md](docs/FIRMWARE-11.60.md)
-  for what others need). Firmware from before PS VR2 came out (like 4.03)
-  doesn't have the PS VR2 parts of the system at all, so it can't work there.
+- Firmware **13.60, 12.40, 11.60 and 11.40**, plus **5.50** (not tested on a console
+  yet). 7.61 and 8.40 are almost there: they only need one more file, see
+  below. [docs/FIRMWARE-11.60.md](docs/FIRMWARE-11.60.md) has what each one
+  needs. Firmware from before PS VR2 came out (like 4.03) doesn't have the
+  PS VR2 parts of the system at all, so it can't work there.
 - Only Astro Bot. Other PS VR games each need their own work.
 - The controller has no position tracking (PS VR used the light bar for that),
   so it is held at a fixed spot in front of you and only its rotation is live.
@@ -53,7 +55,7 @@ Known limits:
 
 ## Requirements
 
-- A PS5 on firmware 13.60, 12.40, 11.60 or 11.40, jailbroken, with kstuff (the payload loads
+- A PS5 on firmware 13.60, 12.40, 11.60, 11.40 or 5.50, jailbroken, with kstuff (the payload loads
   fake-signed system libraries into the game) and an ELF payload loader
   (Payload Manager, etaHEN or elfldr on port 9021)
 - Astro Bot Rescue Mission, CUSA12392 v1.00, installed
@@ -109,10 +111,11 @@ while the game is open: the new copy carries on with the game as it is.
 
 ## Other firmware and game versions
 
-Every firmware needs its own profile. To get yours added, send me decrypted
-dumps from that firmware of `libSceHmd2.sprx`, `libSceVrTracker2.sprx`,
-`libSceVideoOut.sprx`, `libSceAgc.sprx` and `libSceAgcDriver.sprx` (all in
-`/system/common/lib`) and `SceSysAvControl.elf`. For another version or region
+Every firmware needs its own profile. On a firmware without one, just load
+`astrobotvr2.elf`: it saves the files I need, already decrypted, to
+`/data/astrobotvr2/firmware-<your firmware>` and tells you so. Send me that
+folder. Files copied straight off the system with a file manager or most FTP
+servers come out encrypted and can't be used. For another version or region
 of the game, send the `eboot.bin` and `sce_sys/param.sfo` from your dump and the
 notification it shows. Send them to me in a DM on Discord, not in a public channel or an issue.
 

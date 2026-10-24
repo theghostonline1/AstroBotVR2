@@ -10,7 +10,7 @@ struct astro_lib {
   const char *sha256;
 };
 struct av_site {
-  uint64_t va;
+  uint64_t va; /* 0: not known for this firmware yet */
   uint8_t len;
   uint8_t orig[8], patch[8];
 };
@@ -22,13 +22,69 @@ struct astro_firmware {
   uint8_t hmd_sdk_orig[6];
   unsigned shader_src_dwords, shader_out_dwords;
   unsigned vo_layout, vo_lookup, vo_release;
-  unsigned vo_flags[5];
+  unsigned vo_flags[5]; /* 0: EnhancedAttribute sets no globals on this firmware */
   struct av_site av[2];
   int av_record; /* the AV service records the app as PS VR1 at launch: fix its record (main.c) */
 };
 
 static inline const struct astro_firmware *astro_firmware(unsigned version) {
   static const struct astro_firmware profiles[] = {
+    {
+      /* From HeadsetHero5.50's dumps. Before 9.00 sceVideoOutEnhancedAttribute sets only the
+       * port's own fields, so there are no globals to put back (vo_flags 0). The AV service
+       * here builds its checks differently: its layout gate is a short je made a jmp, and
+       * the video-mode check returns 0 through the function's own stack-guard exit. */
+      .version = 0x550, .name = "5.50",
+      .libs = {
+        {"libSceAgcDriver",139680,"2765597643c1bc6bac755b33c2fb00926b24057660521bd2bdb6510caeb18212"},
+        {"libSceAgc",274792,"3e3f0c93d9958dc5b24b74801eb6bdde163ef352c1069d89be44f0360562264f"},
+        {"libSceHmd2",1658520,"8cd7c8bdd1956e35b10b9aa4526f448c27942ba56ea46a16c41b98ad28ff58df"},
+        {"libSceVrTracker2",1225420,"76b81e8baadbfd28b042d847484e8b2149b651c396c1b43c73bf5fe04abbb8f3"},
+        {"libSceVideoOut",224524,"d77c0063198fd5ad74e3733852fa7a5c27c57f560b39cee110b9d1651ee6afaa"},
+      },
+      .hmd_sdk_plt = 0xf4f20, .hmd_shader_va = 0x16cf00,
+      .hmd_sdk_orig = {0xff,0x25,0xa2,0x17,0x07,0},
+      .shader_src_dwords = 4524, .shader_out_dwords = 4943,
+      .vo_layout = 0x314e4, .vo_lookup = 0xe620, .vo_release = 0xe5e0,
+      .av = {
+        {0x40d959,2,{0x74,0x54},{0xeb,0x54}},
+        {0x429744,5,{0x48,0x89,0xdf,0x4c,0x89},{0x45,0x31,0xe4,0xeb,0x1b}},
+      },
+      .av_record = 1,
+    },
+    {
+      /* From tvk-source's dumps. The AV control service came encrypted, so av is empty and the
+       * payload saves the firmware files instead of starting (main.c). */
+      .version = 0x761, .name = "7.61",
+      .libs = {
+        {"libSceAgcDriver",140432,"22783082a1b322273e080bd1a0aed45d27fa658956d25dc3a07fcdee4029aa38"},
+        {"libSceAgc",308376,"615bfad2eb70b6b31d4fae144999215bad899d4de932d2b2bf0cc19185f6a2ee"},
+        {"libSceHmd2",1794280,"587b6038c0b511b2cefe037a2ac1789e9206aa63dd5387440c5cb1b3c5869226"},
+        {"libSceVrTracker2",1350876,"d0f35daf457be5071a7a9d9bbfc5acffc57e50d5d0c36762abc0604b762d4cc6"},
+        {"libSceVideoOut",242812,"97a82a7053d900f5c7fa2303c0503fd4a10607ce1ae91fce2e6ff0bf0c347b0e"},
+      },
+      .hmd_sdk_plt = 0x10d8a0, .hmd_shader_va = 0x189000,
+      .hmd_sdk_orig = {0xff,0x25,0xb2,0x4c,0x07,0},
+      .shader_src_dwords = 3616, .shader_out_dwords = 3861,
+      .vo_layout = 0x35624, .vo_lookup = 0xf990, .vo_release = 0xf950,
+      .av_record = 1,
+    },
+    {
+      /* From Vorenu5's dumps; AV control service encrypted as for 7.61. */
+      .version = 0x840, .name = "8.40",
+      .libs = {
+        {"libSceAgcDriver",140720,"fbb27d5a6bf1e8f29d5e511d1a64ddfbe466c0b40ca2ea380aa60a2abaac3297"},
+        {"libSceAgc",306472,"8964b11acc6133d4c7d103706162fce59d47d7593346bc9e5f1bf4f41bde4793"},
+        {"libSceHmd2",1854040,"4c33beea9b4d67cb9a908f1c475a1ebb8a78235bf1f1770129f79196b67004ca"},
+        {"libSceVrTracker2",1351916,"b2b54ec55a633b824c65b3b2c02245c83f28e2ed86e1752c3bd92cb3dd6e400b"},
+        {"libSceVideoOut",243068,"43aa871aae64f46dfe13fda001ab36f8f50e00ed992a226e629e25a3a670561a"},
+      },
+      .hmd_sdk_plt = 0x117460, .hmd_shader_va = 0x195000,
+      .hmd_sdk_orig = {0xff,0x25,0xf2,0x70,0x07,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x35664, .vo_lookup = 0xfb50, .vo_release = 0xfb10,
+      .av_record = 1,
+    },
     {
       /* Same layout as 11.60 (every offset below checked in 11.40 dumps from scrdcow), only
        * the library builds differ. */

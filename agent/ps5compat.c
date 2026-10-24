@@ -115,6 +115,10 @@ static void enhance_port(int handle) {
   u64 vo = vr2_module_base(vr2_find_module("libSceVideoOut.sprx"));
   if (!vo || !fw || !sceVideoOutEnhancedAttribute)
     return;
+  if (!fw->vo_flags[0]) { /* 8.40 and older: it only sets the port's own fields */
+    sceVideoOutEnhancedAttribute(handle);
+    return;
+  }
   volatile u8 *g = (volatile u8 *)vo;
   u32 a = *(volatile u32 *)(g + fw->vo_flags[0]), b = *(volatile u32 *)(g + fw->vo_flags[1]);
   u8 c = g[fw->vo_flags[2]], d = g[fw->vo_flags[3]], e = g[fw->vo_flags[4]];
