@@ -42,7 +42,7 @@ Known limits:
   supported yet. If you start one, a notification tells you which copy it
   found.
 - Only **firmware 13.60, 12.40, 11.60 and 11.40** (see [docs/FIRMWARE-11.60.md](docs/FIRMWARE-11.60.md)
-  for what 11.60, 11.40 and 12.40 need). Firmware from before PS VR2 came out (like 4.03)
+  for what others need). Firmware from before PS VR2 came out (like 4.03)
   doesn't have the PS VR2 parts of the system at all, so it can't work there.
 - Only Astro Bot. Other PS VR games each need their own work.
 - The controller has no position tracking (PS VR used the light bar for that),
