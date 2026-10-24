@@ -141,6 +141,9 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
         {"libSceVrTracker2",1411164,"58d9303ed39faf9b559cd31e4d61337ac13eb1e6db22919037f02a23d71a841c"},
         {"libSceVideoOut",244964,"73fe9115eb261422fff8c72b4649e4ace3d7952e8bbf39d2a8de1075f9f8ff50"},
       },
+      /* 13.60's size, its own build: the five sceVrHand exports and every import hand.c and
+       * ps5compat.c hook are there, and its shaders and models' are version 0x18 */
+      .hand = {"libSceVrHand",1169572,"02aa859dc7c91d1433f2b44e8bc248f0839774c90a36c950fb80f2ae60e55e4f"},
       .hmd_sdk_plt = 0x67420, .hmd_shader_va = 0x9cf00,
       .hmd_sdk_orig = {0xff,0x25,0x92,0xce,0x02,0},
       .shader_src_dwords = 3526, .shader_out_dwords = 3878,
