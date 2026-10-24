@@ -1525,7 +1525,7 @@ int main(void) {
   unsigned fw = kernel_get_fw_version() >> 16;
   g_fw = astro_firmware(fw);
   if (!g_fw) {
-    notify("AstroBotVR2 needs firmware 11.40, 11.60 or 13.60. This console is on %x.%02x.", fw >> 8, fw & 0xff);
+    notify("AstroBotVR2 needs firmware 11.40, 11.60, 12.40 or 13.60. This console is on %x.%02x.", fw >> 8, fw & 0xff);
     return 1;
   }
   say("firmware %s", g_fw->name);
