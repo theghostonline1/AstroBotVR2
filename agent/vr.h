@@ -75,6 +75,7 @@ int vr_reset_event(int take); /* a ResetVrPosition owed to the game (take: and h
 void vr_pad_read(u8 *sample); /* one 0x78-byte scePadRead sample; may hold back buttons */
 void vr_game_to_tracker(const struct pose *g, float pos[3], float rot[4]);
 int vr2_head_pose(u64 time, float pos[3], float quat[4]);
+int hand_palm(int hand, float pos[3]); /* hand.c: 0 left, 1 right; VrTracker2 space; 1 = seen */
 void agent_tick(void);
 void vr2_start(void);
 /* Bump to make a hot-swapped agent run the PS VR2 bring-up again in the same game. */

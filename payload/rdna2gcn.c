@@ -18,7 +18,8 @@
  *  - s_mul_hi_u32 (none on gfx7) is v_mul_hi_u32 + v_readfirstlane_b32 with EXEC all ones;
  *  - DPP (full masks, bound_ctrl:1: quad_perm, row_xmask, row_ror:8) and v_permlanex16 (lane ^ 16,
  *    its selects checked) become ds_swizzle_b32; inactive source lanes read 0 as they do on RDNA;
- *  - DS keeps its encoding, and gfx7 LDS ops need M0 = -1, set at entry; MUBUF loses dlc;
+ *  - DS keeps its encoding, and gfx7 LDS ops need M0 = -1, set at entry; MUBUF loses dlc and
+ *    gets a gfx7 dword 3 in its V# first (the gfx10 one reads as ATC on gfx7);
  *  - s_andn1_saveexec_b64 gets a gfx7 equivalent; s_inst_prefetch goes; MIMG loses dim;
  *    s_waitcnt is re-packed; s_cbranch_vccz/vccnz first wait for SMEM and rewrite VCC (CI reads a
  *    stale VCCZ after an SMEM load returns);
@@ -26,9 +27,13 @@
  * Wide LDS ops keep their width: gfx7 wants them naturally aligned, which the addresses in these
  * shaders are (scaled indices, 16-byte constant offsets).
  *
+ * wave32 shaders (libSceVrHand's) run as wave64 with EXEC_HI = 0, their lane masks kept 32-bit;
+ * VCC_HI, which they use as a scalar, moves to an SGPR of its own (gfx7's VOPC/carry ops write the
+ * whole VCC). Their groups of more than 32 threads run one wave64 per wave32 (rdna2gcn_compute).
+ *
  * For the Hmd2 shader the output is byte-identical to tools/rdna2gcn.py (the llvm-mc based
- * reference); the hand-tracking shaders are checked by running source and output side by side
- * in an emulator.
+ * reference); every libSceVrHand shader's output decodes as clean gfx7 code (opcodes from the
+ * llvm-mc table, branch targets, operand rules).
  *
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "rdna2gcn.h"
@@ -47,8 +52,11 @@ typedef unsigned long long u64;
 #define LIT 255
 #define INV_2PI 0x3e22f983u
 #define VCC 106
+#define VCC_HI 107
 #define M0 124
+#define EXEC_LO 126
 #define EXEC 126
+#define EXEC_HI 127
 #define ALL_ONES 193 /* inline -1 */
 #define WAIT_LGKM0 0x7f /* gfx7 s_waitcnt lgkmcnt(0) */
 
@@ -116,9 +124,7 @@ static int decode(const u32 *in, u32 n, struct insn *ins, u32 *count, const char
       x->len = 2;
     } else if ((w >> 26) == 0x3c) {
       x->fmt = MIMG;
-      x->len = 2 + ((w >> 1) & 3); /* NSA: one more dword per four extra address VGPRs */
-      if (x->len > 3)
-        return *why = "MIMG NSA with more than 4 extra addresses", -1;
+      x->len = 2;
     } else if ((w >> 26) == 0x38) {
       x->fmt = MUBUF;
       x->len = 2;
@@ -204,10 +210,25 @@ static void e_vop3b(struct out *o, u32 op, u32 vdst, u32 sdst, u32 s0, u32 s1, u
 
 static void e_nop4(struct out *o) { emit(o, 0xbf800004u); }
 
+static void e_vop2(struct out *o, u32 op, u32 vdst, u32 src0, u32 vsrc1, u32 lit) {
+  emit(o, (op << 25) | ((vdst & 0xff) << 17) | ((vsrc1 & 0xff) << 9) | src0);
+  if (src0 == LIT)
+    emit(o, lit);
+}
+
+static u32 int_src(u32 v) { return v <= 64 ? 128 + v : LIT; } /* inline integer or literal */
+
 struct ctx {
   u32 sv[3];  /* scratch VGPR codes (256 + n) */
   u32 ss, ss2; /* scratch SGPR pairs (codes) */
   int m0;      /* the shader touches LDS (or swizzles): M0 = -1 at entry */
+  int wave32;  /* a wave32 shader run as wave64 with only lanes 0..31 ever on (EXEC_HI = 0) */
+  u32 vhi;     /* a wave32 shader uses VCC_HI as a free scalar temp; it moves here (gfx7's
+                * v_cmp_e32 and carry ops would clobber the real VCC_HI) */
+  int fix_vsharp; /* s_buffer_load V#s get a gfx7 dword 3 (compute shaders with a header) */
+  /* split wave32 group: hardware thread x (0 .. 2 * threads) -> the wave32 thread's x/y/z */
+  int split;
+  u32 tidig, log2x, log2xy, maskx, masky;
   const unsigned char *tgt; /* instruction index -> some branch lands there */
 };
 
@@ -261,6 +282,33 @@ static void swizzle(struct out *o, const struct ctx *c, u32 vdst, u32 src, u32 p
   emit(o, (0x36u << 26) | (G7_DS_DS_SWIZZLE_B32 << 18) | pat);
   emit(o, ((vdst & 0xff) << 24) | ((t - 256) & 0xff));
   e_sopp(o, G7_SOPP_S_WAITCNT, WAIT_LGKM0);
+}
+
+/* A wave32 group of more than 32 threads runs as twice as many hardware threads, one wave64 per
+ * wave32 with only its low 32 lanes on: hardware thread x = 64w + l (l < 32) is wave32 thread
+ * 32w + l, whose ids the shader gets in v0/v1/v2 as on RDNA (groups of powers of two). */
+static void split_ids(struct out *o, const struct ctx *c) {
+  u32 a = c->sv[0] - 256, b = c->sv[1] - 256;
+  e_vop2(o, G7_VOP2_V_AND_B32, a, 128 + 31, 0, 0);           /* a = l */
+  e_vop2(o, G7_VOP2_V_LSHRREV_B32, b, 128 + 6, 0, 0);        /* b = w */
+  e_vop2(o, G7_VOP2_V_LSHLREV_B32, b, 128 + 5, b, 0);        /* b = 32w */
+  e_vop2(o, G7_VOP2_V_OR_B32, a, 256 + b, a, 0);             /* a = 32w + l */
+  if (c->tidig >= 2)
+    e_vop2(o, G7_VOP2_V_LSHRREV_B32, 2, int_src(c->log2xy), a, c->log2xy);
+  if (c->tidig >= 1) {
+    e_vop2(o, G7_VOP2_V_LSHRREV_B32, 1, int_src(c->log2x), a, c->log2x);
+    e_vop2(o, G7_VOP2_V_AND_B32, 1, int_src(c->masky), 1, c->masky);
+  }
+  e_vop2(o, G7_VOP2_V_AND_B32, 0, int_src(c->maskx), a, c->maskx);
+}
+
+/* A wave32 lane mask is one SGPR; gfx7 VALU ops write a pair. A mask going anywhere but VCC
+ * (whose high half is free here: c->vhi holds the shader's VCC_HI) is written through the
+ * scratch pair and its low half copied to the SGPR, so the next SGPR keeps its value. */
+static u32 mask_dst(const struct ctx *c, u32 d) { return c->wave32 && d != VCC ? c->ss : d; }
+static void mask_copy(struct out *o, const struct ctx *c, u32 d) {
+  if (c->wave32 && d != VCC)
+    e_sop1(o, G7_SOP1_S_MOV_B32, d, c->ss);
 }
 
 /* may x write SGPR r? (unknown -> yes) */
@@ -360,9 +408,23 @@ static int xlate(struct out *o, const struct ctx *c, const struct insn *x, const
   const struct opmap *m;
   if (x == ins && c->m0)
     e_sop1(o, G7_SOP1_S_MOV_B32, M0, ALL_ONES);
+  if (x == ins && c->wave32)
+    e_sop1(o, G7_SOP1_S_MOV_B32, EXEC_HI, 128); /* lanes 32..63 stay off: one wave of <=32 */
+  if (x == ins && c->split)
+    split_ids(o, c);
   switch (x->fmt) {
   case SOP1: {
     u32 op = (w >> 8) & 0xff;
+    if (c->wave32 && op == G10_SOP1_S_AND_SAVEEXEC_B32) {
+      /* no gfx7 b32 form, and the operands are single SGPRs (widening to b64 would touch a
+       * neighbour): D = EXEC_LO; EXEC_LO = S0 & EXEC_LO; SCC = EXEC_LO != 0. EXEC_HI stays 0. */
+      u32 d = (w >> 16) & 0x7f, s0 = w & 0xff;
+      u32 t = c->ss2; /* scratch (c->vhi holds the shader's VCC_HI) */
+      e_sop1(o, G7_SOP1_S_MOV_B32, t, EXEC_LO);
+      emit(o, (2u << 30) | (G7_SOP2_S_AND_B32 << 23) | ((u32)EXEC_LO << 16) | (s0 << 8) | EXEC_LO);
+      e_sop1(o, G7_SOP1_S_MOV_B32, d, t);
+      return 0;
+    }
     if (op == G10_SOP1_S_ANDN1_SAVEEXEC_B64) {
       /* D = EXEC; EXEC = ~S0 & EXEC; SCC = EXEC != 0 */
       u32 d = (w >> 16) & 0x7f, s0 = w & 0xff;
@@ -452,6 +514,13 @@ static int xlate(struct out *o, const struct ctx *c, const struct insn *x, const
     u32 off = w1 & 0x1fffff, soff = (w1 >> 25) & 0x7f;
     if (!(m = map_op(SMEM, op, why)))
       return -1;
+    u32 d3 = sbase * 2 + 3; /* a scalar buffer load's V#: dword 3 as MUBUF's */
+    int vsharp = c->fix_vsharp && op >= G10_SMEM_S_BUFFER_LOAD_DWORD;
+    if (vsharp) {
+      e_sop1(o, G7_SOP1_S_MOV_B32, c->ss, d3); /* c->ss2 may carry the offset below */
+      e_sop1(o, G7_SOP1_S_MOV_B32, d3, LIT);
+      emit(o, 0x00027facu);
+    }
     u32 head = (0x18u << 27) | (m->g7 << 22) | (sdata << 15) | (sbase << 9);
     if (soff != 125 && off) {
       /* SGPR + immediate byte offset: gfx7 SMRD has one or the other. Add them in a scratch
@@ -476,28 +545,27 @@ static int xlate(struct out *o, const struct ctx *c, const struct insn *x, const
       emit(o, head | 0xff);
       emit(o, off / 4);
     }
+    if (vsharp && !(sdata <= d3 && d3 < sdata + m->width))
+      e_sop1(o, G7_SOP1_S_MOV_B32, d3, c->ss); /* back, unless the load replaces it */
+    if (c->wave32 && sdata <= VCC_HI && VCC_HI < sdata + m->width) {
+      /* a wide load into VCC: its high dword is the scalar that lives in c->vhi here */
+      e_sopp(o, G7_SOPP_S_WAITCNT, WAIT_LGKM0);
+      e_sop1(o, G7_SOP1_S_MOV_B32, c->vhi, VCC_HI);
+    }
     break;
   }
   case MIMG: {
     u32 dim = (w >> 3) & 7;
     if (dim > 1)
       return *why = "MIMG dimension other than 1D/2D", -1;
+    if (((w >> 1) & 3) != 0)
+      return *why = "MIMG NSA", -1;
     u32 op = (w >> 18) & 0x7f;
     if (!(m = map_op(MIMG, op, why)))
       return -1;
-    u32 w1 = x->w[1];
-    if (x->len == 3) {
-      /* NSA (gfx10 addresses in any VGPRs): gfx7 needs them consecutive, so copy them to the
-       * scratch VGPRs first. 1D/2D: one address per dimension, as below. */
-      for (u32 k = 0; k <= dim; k++) {
-        u32 a = k ? (x->w[2] >> (8 * (k - 1))) & 0xff : w1 & 0xff;
-        e_vop1(o, G7_VOP1_V_MOV_B32, c->sv[k] - 256, 256 + a, 0);
-      }
-      w1 = (w1 & ~0xffu) | (c->sv[0] - 256);
-    }
     u32 g7 = w & ~((7u << 3) | (3u << 1) | (1u << 7) | (0x7fu << 18));
     emit(o, g7 | (m->g7 << 18));
-    emit(o, w1);
+    emit(o, x->w[1]);
     break;
   }
   case MUBUF: {
@@ -506,8 +574,18 @@ static int xlate(struct out *o, const struct ctx *c, const struct insn *x, const
       return *why = "MUBUF lds/tfe", -1;
     if (!(m = map_op(MUBUF, (w >> 18) & 0xff, why)))
       return -1;
+    /* The V#'s dword 3 is laid out differently on gfx10 (FORMAT/RESOURCE_LEVEL/OOB_SELECT);
+     * read as gfx7 its raw buffers have ATC set. These are untyped dword accesses, so dword 3
+     * only has to say "32-bit float, xyzw, no ATC": written before every use (the V# may be
+     * reloaded), with s_mov so SCC is untouched. Its s_load has been waited for already. */
+    /* The shader's own dword 3 is put back after (it may read the SGPR again). */
+    u32 d3 = ((x->w[1] >> 16) & 0x1f) * 4 + 3;
+    e_sop1(o, G7_SOP1_S_MOV_B32, c->ss2, d3);
+    e_sop1(o, G7_SOP1_S_MOV_B32, d3, LIT);
+    emit(o, 0x00027facu);
     emit(o, (w & ~((1u << 15) | (0xffu << 18))) | (m->g7 << 18));
     emit(o, x->w[1]);
+    e_sop1(o, G7_SOP1_S_MOV_B32, d3, c->ss2);
     break;
   }
   case DS:
@@ -556,10 +634,11 @@ static int xlate(struct out *o, const struct ctx *c, const struct insn *x, const
           e_nop4(o);
       } else {
         u32 sdst = ((s >> 15) & 1) ? (s >> 8) & 0x7f : VCC;
-        if (cmpx)
-          sdst = c->ss;
-        valu3(o, c, op3, sdst, a0 | (a1 << 1), 0, 0, n0 | (n1 << 1), 2, src, lit, 0, 0, 0);
+        valu3(o, c, op3, cmpx ? c->ss : mask_dst(c, sdst), a0 | (a1 << 1), 0, 0, n0 | (n1 << 1), 2,
+              src, lit, 0, 0, 0);
         e_nop4(o);
+        if (!cmpx)
+          mask_copy(o, c, sdst);
       }
       break;
     }
@@ -627,9 +706,11 @@ static int xlate(struct out *o, const struct ctx *c, const struct insn *x, const
       /* RDNA VOP3b: bits 8-14 are the carry-out SGPR pair */
       if (clamp || omod || neg)
         return *why = "VOP3b modifiers", -1;
+      u32 sd = (w >> 8) & 0x7f;
       valu3(o, c, m->g7, vdst, 0, 0, 0, 0, m->nsrc, src, lit, (m->flags & F_COND) != 0, 1,
-            (w >> 8) & 0x7f);
+            mask_dst(c, sd));
       e_nop4(o);
+      mask_copy(o, c, sd);
       break;
     }
     if (opsel)
@@ -680,18 +761,102 @@ static int xlate(struct out *o, const struct ctx *c, const struct insn *x, const
       e_nop4(o);
       break;
     }
-    if (m->flags & F_CMPX)
-      vdst = c->ss;
-    valu3(o, c, op7, vdst, abs, clamp, omod, neg, m->nsrc, src, lit, (m->flags & F_COND) != 0, 0,
-          0);
-    if (op7 < 0x100) /* a VOPC compare writing an SGPR pair */
+    u32 mask = op7 < 0x100 && !(m->flags & F_CMPX); /* a compare writing an SGPR (pair) */
+    valu3(o, c, op7, (m->flags & F_CMPX) ? c->ss : mask ? mask_dst(c, vdst) : vdst, abs, clamp, omod,
+          neg, m->nsrc, src, lit, (m->flags & F_COND) != 0, 0, 0);
+    if (op7 < 0x100)
       e_nop4(o);
+    if (mask)
+      mask_copy(o, c, vdst);
     break;
   }
   default:
     return *why = "unhandled format", -1;
   }
   return 0;
+}
+
+/* A wave32 shader: it drives EXEC_LO/VCC_LO as 32-bit masks (s_*_saveexec_b32, s_mov_b32 exec_lo,
+ * ...) and uses VCC_HI as a free scalar. A wave64 shader never writes EXEC_LO/VCC_HI as a 32-bit
+ * SGPR. Detecting it from the code (the header is not passed here) keeps one entry point. */
+static int is_wave32(const struct insn *ins, u32 n) {
+  for (u32 i = 0; i < n; i++) {
+    const struct insn *x = &ins[i];
+    u32 w = x->w[0];
+    if (x->fmt == SOP1) {
+      u32 op = (w >> 8) & 0xff, d = (w >> 16) & 0x7f;
+      if (op == G10_SOP1_S_AND_SAVEEXEC_B32)
+        return 1;
+      /* a 32-bit SOP1 (s_mov_b32/s_not_b32) writing EXEC_LO; a wave64 b64 write has a b64 opcode */
+      if (d == EXEC_LO && (op == G10_SOP1_S_MOV_B32 || op == G10_SOP1_S_NOT_B32))
+        return 1;
+    } else if (x->fmt == SOP2) {
+      u32 op = (w >> 23) & 0x7f, d = (w >> 16) & 0x7f;
+      if (d == EXEC_LO && (op == G10_SOP2_S_AND_B32 || op == G10_SOP2_S_ANDN2_B32 ||
+                           op == G10_SOP2_S_OR_B32 || op == G10_SOP2_S_CSELECT_B32))
+        return 1;
+    }
+  }
+  return 0;
+}
+
+/* Replace VCC_HI by the reserved scalar in every operand field of one decoded instruction. Mask
+ * ops (EXEC_LO/VCC_LO, saveexec) never name VCC_HI, so a blanket field replace is safe. */
+static void remap_vcc_hi(struct insn *x, u32 vhi) {
+  u32 *w = x->w;
+  if (x->sdwa) {
+    /* SDWA: an SGPR src0 (S0) or src1 (S1, in vsrc1) and a VOPC's SGPR destination (SD) */
+    if (((w[1] >> 23) & 1) && (w[1] & 0xff) == VCC_HI) w[1] = (w[1] & ~0xffu) | vhi;
+    if (x->fmt != VOP1 && ((w[1] >> 31) & 1) && ((w[0] >> 9) & 0xff) == VCC_HI)
+      w[0] = (w[0] & ~(0xffu << 9)) | (vhi << 9);
+    if (x->fmt == VOPC && ((w[1] >> 15) & 1) && ((w[1] >> 8) & 0x7f) == VCC_HI)
+      w[1] = (w[1] & ~(0x7fu << 8)) | (vhi << 8);
+    return;
+  }
+  switch (x->fmt) {
+  case SOP1:
+    if (((w[0] >> 16) & 0x7f) == VCC_HI) w[0] = (w[0] & ~(0x7fu << 16)) | (vhi << 16);
+    if ((w[0] & 0xff) == VCC_HI) w[0] = (w[0] & ~0xffu) | vhi;
+    break;
+  case SOP2:
+    if (((w[0] >> 16) & 0x7f) == VCC_HI) w[0] = (w[0] & ~(0x7fu << 16)) | (vhi << 16);
+    if (((w[0] >> 8) & 0xff) == VCC_HI) w[0] = (w[0] & ~(0xffu << 8)) | (vhi << 8);
+    if ((w[0] & 0xff) == VCC_HI) w[0] = (w[0] & ~0xffu) | vhi;
+    break;
+  case SOPC:
+    if (((w[0] >> 8) & 0xff) == VCC_HI) w[0] = (w[0] & ~(0xffu << 8)) | (vhi << 8);
+    if ((w[0] & 0xff) == VCC_HI) w[0] = (w[0] & ~0xffu) | vhi;
+    break;
+  case SOPK:
+    if (((w[0] >> 16) & 0x7f) == VCC_HI) w[0] = (w[0] & ~(0x7fu << 16)) | (vhi << 16);
+    break;
+  case SMEM:
+    if (((w[0] >> 6) & 0x7f) == VCC_HI) w[0] = (w[0] & ~(0x7fu << 6)) | (vhi << 6);
+    if (((w[1] >> 25) & 0x7f) == VCC_HI) w[1] = (w[1] & ~(0x7fu << 25)) | (vhi << 25);
+    break;
+  case VOP1: {
+    const struct opmap *m = find(VOP1, (w[0] >> 9) & 0xff);
+    if ((w[0] & 0x1ff) == VCC_HI) w[0] = (w[0] & ~0x1ffu) | vhi; /* src0 */
+    if (m && (m->flags & F_SDST) && ((w[0] >> 17) & 0xff) == VCC_HI) /* v_readfirstlane dst */
+      w[0] = (w[0] & ~(0xffu << 17)) | (vhi << 17);
+    break;
+  }
+  case VOP2:
+  case VOPC:
+    if ((w[0] & 0x1ff) == VCC_HI) w[0] = (w[0] & ~0x1ffu) | vhi; /* src0 */
+    break;
+  case VOP3: {
+    for (int k = 0; k < 3; k++) {
+      u32 sh = 9 * k;
+      if (((w[1] >> sh) & 0x1ff) == VCC_HI) w[1] = (w[1] & ~(0x1ffu << sh)) | (vhi << sh);
+    }
+    u32 op = (w[0] >> 16) & 0x3ff;
+    if (op < 0x100 || op == G10_VOP3_V_READLANE_B32) { /* dst is an SGPR */
+      if ((w[0] & 0xff) == VCC_HI) w[0] = (w[0] & ~0xffu) | vhi;
+    }
+    break;
+  }
+  }
 }
 
 static u32 max_regs(const struct insn *ins, u32 n, u32 *max_s) {
@@ -721,11 +886,7 @@ static u32 max_regs(const struct insn *ins, u32 n, u32 *max_s) {
       u32 dm = (w >> 8) & 0xf, nd = 0;
       for (int b = 0; b < 4; b++)
         nd += (dm >> b) & 1;
-      if (x->len == 3) /* NSA: each address VGPR on its own */
-        for (u32 k = 0; k <= ((w >> 3) & 7); k++)
-          VR(k ? (x->w[2] >> (8 * (k - 1))) & 0xff : x->w[1] & 0xff);
-      else
-        VR((x->w[1] & 0xff) + ((w >> 3) & 7)); /* 1D: one address VGPR, 2D: two */
+      VR((x->w[1] & 0xff) + ((w >> 3) & 7)); /* 1D: one address VGPR, 2D: two */
       VR(((x->w[1] >> 8) & 0xff) + (nd ? nd : 1) - 1);
       S((((x->w[1] >> 16) & 0x1f) * 4) + 7);
       S((((x->w[1] >> 21) & 0x1f) * 4) + 3);
@@ -802,7 +963,15 @@ static u32 max_regs(const struct insn *ins, u32 n, u32 *max_s) {
   return mv;
 }
 
-int rdna2gcn(const u32 *in, u32 in_dwords, u32 *out, u32 out_cap, struct rdna2gcn_info *info) {
+static u32 log2_of(u32 v) {
+  u32 k = 0;
+  while ((1u << k) < v)
+    k++;
+  return k;
+}
+
+int rdna2gcn_compute(const u32 *in, u32 in_dwords, u32 *out, u32 out_cap,
+                     const struct rdna2gcn_cs *cs, struct rdna2gcn_info *info) {
   static struct insn ins[MAX_INSNS];
   static u32 map[MAX_INSNS];
   static unsigned char tgt[MAX_INSNS + 1];
@@ -813,13 +982,38 @@ int rdna2gcn(const u32 *in, u32 in_dwords, u32 *out, u32 out_cap, struct rdna2gc
     info->error = why;
     return -1;
   }
-  u32 ms = 0, mv = max_regs(ins, n, &ms);
   struct ctx c;
+  memset(&c, 0, sizeof c);
+  c.wave32 = cs ? cs->wave32 != 0 : is_wave32(ins, n);
+  c.fix_vsharp = cs != 0;
+  if (cs && c.wave32) {
+    u32 x = cs->threads[0] & 0xffff, y = cs->threads[1] & 0xffff, z = cs->threads[2] & 0xffff;
+    x = x ? x : 1, y = y ? y : 1, z = z ? z : 1;
+    u32 all = x * y * z;
+    if (all > 32) {
+      if (all % 32 || all > 512 || (x & (x - 1)) || (y & (y - 1)) || cs->tidig > 2) {
+        info->error = "wave32 group of this shape";
+        return -1;
+      }
+      c.split = 1;
+      c.tidig = cs->tidig;
+      c.log2x = log2_of(x), c.log2xy = log2_of(x * y);
+      c.maskx = x - 1, c.masky = y - 1;
+      info->hw_threads = 2 * all;
+    }
+  }
+  info->wave32 = (u32)c.wave32;
+  u32 ms = 0, mv = max_regs(ins, n, &ms);
   for (int i = 0; i < 3; i++)
     c.sv[i] = 256 + mv + 1 + i;
   u32 sp = ms + 1 + ((ms + 1) & 1);
   c.ss = sp;
   c.ss2 = sp + 2;
+  /* one more scalar for the relocated VCC_HI (kept even, after the two scratch pairs) */
+  c.vhi = c.wave32 ? c.ss2 + 2 : 0;
+  if (c.wave32)
+    for (u32 i = 0; i < n; i++)
+      remap_vcc_hi(&ins[i], c.vhi);
   c.tgt = tgt;
   c.m0 = 0;
   memset(tgt, 0, sizeof tgt);
@@ -836,15 +1030,37 @@ int rdna2gcn(const u32 *in, u32 in_dwords, u32 *out, u32 out_cap, struct rdna2gc
           tgt[j] = 1;
     }
   }
-  for (u32 i = 0; c.m0 && i < n; i++)
-    if (writes_sgpr(&ins[i], M0)) {
-      info->error = "M0 is written (LDS needs it at -1)";
-      info->error_at = ins[i].off;
+  /* LDS/swizzle ops need M0 = -1. The shader may still set M0 itself (e.g. an indexed
+   * v_movrels waterfall), as long as no LDS/swizzle op follows that write with M0 != -1. Walk
+   * forwards: an M0 write to a non -1 value is a hazard only if a later DS/swizzle op reads it. */
+  if (c.m0) {
+    int m0_dirty = 0;
+    u32 bad = 0;
+    for (u32 i = 0; i < n; i++) {
+      const struct insn *x = &ins[i];
+      u32 w = x->w[0];
+      int dsx = x->fmt == DS || x->dpp ||
+                (x->fmt == VOP3 && ((w >> 16) & 0x3ff) == G10_VOP3_V_PERMLANEX16_B32);
+      if (dsx && m0_dirty) {
+        bad = x->off;
+        break;
+      }
+      if (writes_sgpr(x, M0)) {
+        /* an explicit "s_mov_b32 m0, -1" clears the hazard; anything else leaves M0 unknown */
+        int to_minus1 = x->fmt == SOP1 && ((w >> 8) & 0xff) == G10_SOP1_S_MOV_B32 &&
+                        ((w >> 16) & 0x7f) == M0 && (w & 0xff) == ALL_ONES;
+        m0_dirty = !to_minus1;
+      }
+    }
+    if (bad) {
+      info->error = "M0 set to a non -1 value before an LDS op";
+      info->error_at = bad;
       return -1;
     }
+  }
   info->src_dwords = ins[n - 1].off + ins[n - 1].len;
   info->vgprs = mv + 1 + 3;
-  info->sgprs = sp + 4 + 2; /* + VCC */
+  info->sgprs = sp + 4 + 2 + (c.wave32 ? 1 : 0); /* + VCC (+ relocated VCC_HI for wave32) */
   if (info->vgprs > 256 || info->sgprs > 104) {
     info->error = "too many registers for gfx7";
     return -1;
@@ -870,4 +1086,8 @@ int rdna2gcn(const u32 *in, u32 in_dwords, u32 *out, u32 out_cap, struct rdna2gc
   info->rsrc1_vgprs = (info->vgprs + 3) / 4 - 1;
   info->rsrc1_sgprs = (info->sgprs + 7) / 8 - 1;
   return 0;
+}
+
+int rdna2gcn(const u32 *in, u32 in_dwords, u32 *out, u32 out_cap, struct rdna2gcn_info *info) {
+  return rdna2gcn_compute(in, in_dwords, out, out_cap, 0, info);
 }

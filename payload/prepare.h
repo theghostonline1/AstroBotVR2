@@ -11,7 +11,8 @@ struct gcn_file {
   unsigned magic, dwords, rsrc1_vgprs, rsrc1_sgprs;
 };
 
-/* Builds the four libraries in <dir>/libs and <dir>/hmd2_gcn.bin if they are missing. 0 = ready. */
+/* Builds the four libraries in <dir>/libs and <dir>/hmd2_gcn.bin if they are missing, and hand
+ * tracking's (optional) where the firmware has it. 0 = ready. */
 int prepare(const char *dir, const struct astro_firmware *fw);
 int load_gcn(const char *dir, struct gcn_file *h, unsigned *code, unsigned cap);
 

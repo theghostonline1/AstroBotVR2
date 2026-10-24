@@ -14,6 +14,12 @@ enum fmt { SOP1, SOP2, SOPC, SOPK, SOPP, SMEM, VOP1, VOP2, VOPC, VOP3, MIMG, MUB
 #define G7_SOP1_S_MOV_B32 0x3
 #define G10_SOP1_S_ABS_I32 0x34
 #define G7_SOP1_S_ABS_I32 0x34
+#define G10_SOP1_S_NOT_B32 0x7
+#define G7_SOP1_S_NOT_B32 0x7
+#define G10_SOP1_S_BCNT1_I32_B32 0xf
+#define G7_SOP1_S_BCNT1_I32_B32 0xf
+#define G10_SOP1_S_FLBIT_I32 0x17
+#define G7_SOP1_S_FLBIT_I32 0x17
 #define G10_SOP1_S_MOV_B64 0x4
 #define G7_SOP1_S_MOV_B64 0x4
 #define G10_SOP1_S_NOT_B64 0x8
@@ -46,6 +52,12 @@ enum fmt { SOP1, SOP2, SOPC, SOPK, SOPP, SMEM, VOP1, VOP2, VOPC, VOP3, MIMG, MUB
 #define G7_SOP2_S_MIN_U32 0x7
 #define G10_SOP2_S_XOR_B32 0x12
 #define G7_SOP2_S_XOR_B32 0x12
+#define G10_SOP2_S_AND_B32 0xe
+#define G7_SOP2_S_AND_B32 0xe
+#define G10_SOP2_S_ANDN2_B32 0x14
+#define G7_SOP2_S_ANDN2_B32 0x14
+#define G10_SOP2_S_OR_B32 0x10
+#define G7_SOP2_S_OR_B32 0x10
 #define G10_SOP2_S_AND_B64 0xf
 #define G7_SOP2_S_AND_B64 0xf
 #define G10_SOP2_S_CSELECT_B64 0xb
@@ -58,6 +70,8 @@ enum fmt { SOP1, SOP2, SOPC, SOPK, SOPP, SMEM, VOP1, VOP2, VOPC, VOP3, MIMG, MUB
 #define G7_SOP2_S_ANDN2_B64 0x15
 #define G10_SOP2_S_ORN2_B64 0x17
 #define G7_SOP2_S_ORN2_B64 0x17
+#define G10_SOP2_S_XOR_B64 0x13
+#define G7_SOP2_S_XOR_B64 0x13
 #define G10_SOPC_S_CMP_EQ_U32 0x6
 #define G7_SOPC_S_CMP_EQ_U32 0x6
 #define G10_SOPC_S_CMP_LG_U32 0x7
@@ -86,6 +100,8 @@ enum fmt { SOP1, SOP2, SOPC, SOPK, SOPP, SMEM, VOP1, VOP2, VOPC, VOP3, MIMG, MUB
 #define G7_SOPK_S_MOVK_I32 0x0
 #define G10_SOPK_S_ADDK_I32 0xf
 #define G7_SOPK_S_ADDK_I32 0xf
+#define G10_SOPK_S_CMPK_LT_I32 0x7
+#define G7_SOPK_S_CMPK_LT_I32 0x7
 #define G10_SOPP_S_BRANCH 0x2
 #define G7_SOPP_S_BRANCH 0x2
 #define G10_SOPP_S_CBRANCH_SCC0 0x4
@@ -164,6 +180,10 @@ enum fmt { SOP1, SOP2, SOPC, SOPK, SOPP, SMEM, VOP1, VOP2, VOPC, VOP3, MIMG, MUB
 #define G7_VOP1_V_SQRT_F32 0x33
 #define G10_VOP3_V_SQRT_F32 0x1b3
 #define G7_VOP3_V_SQRT_F32 0x1b3
+#define G10_VOP1_V_MOVRELS_B32 0x43
+#define G7_VOP1_V_MOVRELS_B32 0x43
+#define G10_VOP3_V_MOVRELS_B32 0x1c3
+#define G7_VOP3_V_MOVRELS_B32 0x1c3
 #define G10_VOP1_V_READFIRSTLANE_B32 0x2
 #define G7_VOP1_V_READFIRSTLANE_B32 0x2
 #define G10_VOP2_V_ADD_F32 0x3
@@ -230,6 +250,10 @@ enum fmt { SOP1, SOP2, SOPC, SOPK, SOPP, SMEM, VOP1, VOP2, VOPC, VOP3, MIMG, MUB
 #define G7_VOP2_V_XOR_B32 0x1d
 #define G10_VOP3_V_XOR_B32 0x11d
 #define G7_VOP3_V_XOR_B32 0x11d
+#define G10_VOP2_V_OR_B32 0x1c
+#define G7_VOP2_V_OR_B32 0x1c
+#define G10_VOP3_V_OR_B32 0x11c
+#define G7_VOP3_V_OR_B32 0x11c
 #define G10_VOP2_V_ADD_NC_U32 0x25
 #define G7_VOP2_V_ADD_NC_U32 0x25
 #define G10_VOP3_V_ADD_NC_U32 0x125
@@ -258,12 +282,18 @@ enum fmt { SOP1, SOP2, SOPC, SOPK, SOPP, SMEM, VOP1, VOP2, VOPC, VOP3, MIMG, MUB
 #define G7_VOP3_V_MAD_F32 0x141
 #define G10_VOP3_V_MED3_F32 0x157
 #define G7_VOP3_V_MED3_F32 0x157
+#define G10_VOP3_V_BFE_U32 0x148
+#define G7_VOP3_V_BFE_U32 0x148
+#define G10_VOP3_V_MAD_U32_U24 0x143
+#define G7_VOP3_V_MAD_U32_U24 0x143
 #define G10_VOP3_V_MUL_LO_U32 0x169
 #define G7_VOP3_V_MUL_LO_U32 0x169
 #define G10_VOP3_V_MUL_HI_U32 0x16a
 #define G7_VOP3_V_MUL_HI_U32 0x16a
 #define G10_VOP3_V_MUL_HI_I32 0x16c
 #define G7_VOP3_V_MUL_HI_I32 0x16c
+#define G10_VOP3_V_MAD_U64_U32 0x176
+#define G7_VOP3_V_MAD_U64_U32 0x176
 #define G10_VOPC_V_CMP_F_F32 0x0
 #define G7_VOPC_V_CMP_F_F32 0x0
 #define G10_VOP3_V_CMP_F_F32 0x0
@@ -544,6 +574,12 @@ enum fmt { SOP1, SOP2, SOPC, SOPK, SOPP, SMEM, VOP1, VOP2, VOPC, VOP3, MIMG, MUB
 #define G7_DS_DS_WRITE_B32 0xd
 #define G10_DS_DS_WRITE_B64 0x4d
 #define G7_DS_DS_WRITE_B64 0x4d
+#define G10_DS_DS_WRITE2_B32 0xe
+#define G7_DS_DS_WRITE2_B32 0xe
+#define G10_DS_DS_WRITE2ST64_B32 0xf
+#define G7_DS_DS_WRITE2ST64_B32 0xf
+#define G10_SOP1_S_AND_SAVEEXEC_B32 0x3c
+#define G7_SOP1_S_BCNT1_I32_B64 0x10
 #define G10_SOP2_S_MUL_HI_U32 0x35
 #define G10_VOP3_V_READLANE_B32 0x360
 #define G7_VOP2_V_READLANE_B32 0x1
@@ -557,6 +593,9 @@ struct opmap { unsigned char fmt, nsrc, flags, width; unsigned short g10, g7; };
 static const struct opmap k_ops[] = {
   {SOP1, 1, 0, 0, 0x3, 0x3}, /* s_mov_b32 */
   {SOP1, 1, 0, 0, 0x34, 0x34}, /* s_abs_i32 */
+  {SOP1, 1, 0, 0, 0x7, 0x7}, /* s_not_b32 */
+  {SOP1, 1, 0, 0, 0xf, 0xf}, /* s_bcnt1_i32_b32 */
+  {SOP1, 1, 0, 0, 0x17, 0x17}, /* s_flbit_i32 */
   {SOP1, 1, 0, 0, 0x4, 0x4}, /* s_mov_b64 */
   {SOP1, 1, 0, 0, 0x8, 0x8}, /* s_not_b64 */
   {SOP1, 1, 0, 0, 0x24, 0x24}, /* s_and_saveexec_b64 */
@@ -573,12 +612,16 @@ static const struct opmap k_ops[] = {
   {SOP2, 2, 0, 0, 0x6, 0x6}, /* s_min_i32 */
   {SOP2, 2, 0, 0, 0x7, 0x7}, /* s_min_u32 */
   {SOP2, 2, 0, 0, 0x12, 0x12}, /* s_xor_b32 */
+  {SOP2, 2, 0, 0, 0xe, 0xe}, /* s_and_b32 */
+  {SOP2, 2, 0, 0, 0x14, 0x14}, /* s_andn2_b32 */
+  {SOP2, 2, 0, 0, 0x10, 0x10}, /* s_or_b32 */
   {SOP2, 2, 0, 0, 0xf, 0xf}, /* s_and_b64 */
   {SOP2, 2, 0, 0, 0xb, 0xb}, /* s_cselect_b64 */
   {SOP2, 2, 0, 0, 0x1b, 0x1b}, /* s_nor_b64 */
   {SOP2, 2, 0, 0, 0x11, 0x11}, /* s_or_b64 */
   {SOP2, 2, 0, 0, 0x15, 0x15}, /* s_andn2_b64 */
   {SOP2, 2, 0, 0, 0x17, 0x17}, /* s_orn2_b64 */
+  {SOP2, 2, 0, 0, 0x13, 0x13}, /* s_xor_b64 */
   {SOPC, 1, 0, 0, 0x6, 0x6}, /* s_cmp_eq_u32 */
   {SOPC, 1, 0, 0, 0x7, 0x7}, /* s_cmp_lg_u32 */
   {SOPC, 1, 0, 0, 0x0, 0x0}, /* s_cmp_eq_i32 */
@@ -593,6 +636,7 @@ static const struct opmap k_ops[] = {
   {SOPC, 1, 0, 0, 0x4, 0x4}, /* s_cmp_lt_i32 */
   {SOPK, 1, 0, 0, 0x0, 0x0}, /* s_movk_i32 */
   {SOPK, 1, 0, 0, 0xf, 0xf}, /* s_addk_i32 */
+  {SOPK, 1, 0, 0, 0x7, 0x7}, /* s_cmpk_lt_i32 */
   {SOPP, 0, 0, 0, 0x2, 0x2}, /* s_branch */
   {SOPP, 0, 0, 0, 0x4, 0x4}, /* s_cbranch_scc0 */
   {SOPP, 0, 0, 0, 0x5, 0x5}, /* s_cbranch_scc1 */
@@ -632,6 +676,8 @@ static const struct opmap k_ops[] = {
   {VOP3, 1, 0, 0, 0x1ae, 0x1ae}, /* v_rsq_f32 */
   {VOP1, 1, 0, 0, 0x33, 0x33}, /* v_sqrt_f32 */
   {VOP3, 1, 0, 0, 0x1b3, 0x1b3}, /* v_sqrt_f32 */
+  {VOP1, 1, 0, 0, 0x43, 0x43}, /* v_movrels_b32 */
+  {VOP3, 1, 0, 0, 0x1c3, 0x1c3}, /* v_movrels_b32 */
   {VOP1, 1, 16, 0, 0x2, 0x2}, /* v_readfirstlane_b32 */
   {VOP2, 2, 0, 0, 0x3, 0x3}, /* v_add_f32 */
   {VOP3, 2, 0, 0, 0x103, 0x103}, /* v_add_f32 */
@@ -665,6 +711,8 @@ static const struct opmap k_ops[] = {
   {VOP3, 2, 0, 0, 0x11b, 0x11b}, /* v_and_b32 */
   {VOP2, 2, 0, 0, 0x1d, 0x1d}, /* v_xor_b32 */
   {VOP3, 2, 0, 0, 0x11d, 0x11d}, /* v_xor_b32 */
+  {VOP2, 2, 0, 0, 0x1c, 0x1c}, /* v_or_b32 */
+  {VOP3, 2, 0, 0, 0x11c, 0x11c}, /* v_or_b32 */
   {VOP2, 2, 2, 0, 0x25, 0x25}, /* v_add_nc_u32 */
   {VOP3, 2, 2, 0, 0x125, 0x125}, /* v_add_nc_u32 */
   {VOP2, 2, 2, 0, 0x26, 0x26}, /* v_sub_nc_u32 */
@@ -679,9 +727,12 @@ static const struct opmap k_ops[] = {
   {VOP2, 3, 0, 0, 0x20, 0x20}, /* v_madmk_f32 */
   {VOP3, 3, 0, 0, 0x141, 0x141}, /* v_mad_f32 */
   {VOP3, 3, 0, 0, 0x157, 0x157}, /* v_med3_f32 */
+  {VOP3, 3, 0, 0, 0x148, 0x148}, /* v_bfe_u32 */
+  {VOP3, 3, 0, 0, 0x143, 0x143}, /* v_mad_u32_u24 */
   {VOP3, 2, 0, 0, 0x169, 0x169}, /* v_mul_lo_u32 */
   {VOP3, 2, 0, 0, 0x16a, 0x16a}, /* v_mul_hi_u32 */
   {VOP3, 2, 0, 0, 0x16c, 0x16c}, /* v_mul_hi_i32 */
+  {VOP3, 3, 4, 0, 0x176, 0x176}, /* v_mad_u64_u32 */
   {VOPC, 2, 0, 0, 0x0, 0x0}, /* v_cmp_f_f32 */
   {VOP3, 2, 0, 0, 0x0, 0x0}, /* v_cmp_f_f32 */
   {VOPC, 2, 1, 0, 0x10, 0x10}, /* v_cmpx_f_f32 */
@@ -822,4 +873,308 @@ static const struct opmap k_ops[] = {
   {DS, 1, 32, 4, 0xff, 0xff}, /* ds_read_b128 */
   {DS, 1, 0, 1, 0xd, 0xd}, /* ds_write_b32 */
   {DS, 1, 0, 2, 0x4d, 0x4d}, /* ds_write_b64 */
+  {DS, 2, 0, 1, 0xe, 0xe}, /* ds_write2_b32 */
+  {DS, 2, 0, 1, 0xf, 0xf}, /* ds_write2st64_b32 */
 };
+
+#ifdef R2G_WANT_NAMES /* tools only: the mnemonic of each k_ops row and extra define */
+static const char *const k_op_names[] = {
+  "s_mov_b32",
+  "s_abs_i32",
+  "s_not_b32",
+  "s_bcnt1_i32_b32",
+  "s_flbit_i32",
+  "s_mov_b64",
+  "s_not_b64",
+  "s_and_saveexec_b64",
+  "s_andn1_saveexec_b64",
+  "s_add_i32",
+  "s_add_u32",
+  "s_sub_i32",
+  "s_cselect_b32",
+  "s_bfm_b32",
+  "s_lshl_b32",
+  "s_lshr_b32",
+  "s_ashr_i32",
+  "s_mul_i32",
+  "s_min_i32",
+  "s_min_u32",
+  "s_xor_b32",
+  "s_and_b32",
+  "s_andn2_b32",
+  "s_or_b32",
+  "s_and_b64",
+  "s_cselect_b64",
+  "s_nor_b64",
+  "s_or_b64",
+  "s_andn2_b64",
+  "s_orn2_b64",
+  "s_xor_b64",
+  "s_cmp_eq_u32",
+  "s_cmp_lg_u32",
+  "s_cmp_eq_i32",
+  "s_cmp_lg_i32",
+  "s_cmp_ge_u32",
+  "s_cmp_gt_u32",
+  "s_cmp_le_u32",
+  "s_cmp_lt_u32",
+  "s_cmp_ge_i32",
+  "s_cmp_gt_i32",
+  "s_cmp_le_i32",
+  "s_cmp_lt_i32",
+  "s_movk_i32",
+  "s_addk_i32",
+  "s_cmpk_lt_i32",
+  "s_branch",
+  "s_cbranch_scc0",
+  "s_cbranch_scc1",
+  "s_cbranch_vccz",
+  "s_cbranch_vccnz",
+  "s_cbranch_execz",
+  "s_cbranch_execnz",
+  "s_endpgm",
+  "s_barrier",
+  "s_nop",
+  "s_waitcnt",
+  "s_inst_prefetch",
+  "s_load_dword",
+  "s_load_dwordx2",
+  "s_load_dwordx4",
+  "s_load_dwordx8",
+  "s_load_dwordx16",
+  "s_buffer_load_dword",
+  "s_buffer_load_dwordx2",
+  "v_cvt_f32_i32",
+  "v_cvt_f32_i32",
+  "v_cvt_f32_u32",
+  "v_cvt_f32_u32",
+  "v_cvt_u32_f32",
+  "v_cvt_u32_f32",
+  "v_exp_f32",
+  "v_exp_f32",
+  "v_log_f32",
+  "v_log_f32",
+  "v_mov_b32",
+  "v_mov_b32",
+  "v_rcp_f32",
+  "v_rcp_f32",
+  "v_rcp_iflag_f32",
+  "v_rcp_iflag_f32",
+  "v_rsq_f32",
+  "v_rsq_f32",
+  "v_sqrt_f32",
+  "v_sqrt_f32",
+  "v_movrels_b32",
+  "v_movrels_b32",
+  "v_readfirstlane_b32",
+  "v_add_f32",
+  "v_add_f32",
+  "v_sub_f32",
+  "v_sub_f32",
+  "v_subrev_f32",
+  "v_subrev_f32",
+  "v_mul_f32",
+  "v_mul_f32",
+  "v_mac_f32",
+  "v_mac_f32",
+  "v_max_f32",
+  "v_max_f32",
+  "v_min_f32",
+  "v_min_f32",
+  "v_max_i32",
+  "v_max_i32",
+  "v_min_i32",
+  "v_min_i32",
+  "v_min_u32",
+  "v_min_u32",
+  "v_mul_u32_u24",
+  "v_mul_u32_u24",
+  "v_lshlrev_b32",
+  "v_lshlrev_b32",
+  "v_lshrrev_b32",
+  "v_lshrrev_b32",
+  "v_ashrrev_i32",
+  "v_ashrrev_i32",
+  "v_and_b32",
+  "v_and_b32",
+  "v_xor_b32",
+  "v_xor_b32",
+  "v_or_b32",
+  "v_or_b32",
+  "v_add_nc_u32",
+  "v_add_nc_u32",
+  "v_sub_nc_u32",
+  "v_sub_nc_u32",
+  "v_subrev_nc_u32",
+  "v_subrev_nc_u32",
+  "v_add_co_ci_u32",
+  "v_add_co_ci_u32",
+  "v_cndmask_b32",
+  "v_cndmask_b32",
+  "v_madak_f32",
+  "v_madmk_f32",
+  "v_mad_f32",
+  "v_med3_f32",
+  "v_bfe_u32",
+  "v_mad_u32_u24",
+  "v_mul_lo_u32",
+  "v_mul_hi_u32",
+  "v_mul_hi_i32",
+  "v_mad_u64_u32",
+  "v_cmp_f_f32",
+  "v_cmp_f_f32",
+  "v_cmpx_f_f32",
+  "v_cmpx_f_f32",
+  "v_cmp_lt_f32",
+  "v_cmp_lt_f32",
+  "v_cmpx_lt_f32",
+  "v_cmpx_lt_f32",
+  "v_cmp_eq_f32",
+  "v_cmp_eq_f32",
+  "v_cmpx_eq_f32",
+  "v_cmpx_eq_f32",
+  "v_cmp_le_f32",
+  "v_cmp_le_f32",
+  "v_cmpx_le_f32",
+  "v_cmpx_le_f32",
+  "v_cmp_gt_f32",
+  "v_cmp_gt_f32",
+  "v_cmpx_gt_f32",
+  "v_cmpx_gt_f32",
+  "v_cmp_lg_f32",
+  "v_cmp_lg_f32",
+  "v_cmpx_lg_f32",
+  "v_cmpx_lg_f32",
+  "v_cmp_ge_f32",
+  "v_cmp_ge_f32",
+  "v_cmpx_ge_f32",
+  "v_cmpx_ge_f32",
+  "v_cmp_o_f32",
+  "v_cmp_o_f32",
+  "v_cmpx_o_f32",
+  "v_cmpx_o_f32",
+  "v_cmp_u_f32",
+  "v_cmp_u_f32",
+  "v_cmpx_u_f32",
+  "v_cmpx_u_f32",
+  "v_cmp_nge_f32",
+  "v_cmp_nge_f32",
+  "v_cmpx_nge_f32",
+  "v_cmpx_nge_f32",
+  "v_cmp_nlg_f32",
+  "v_cmp_nlg_f32",
+  "v_cmpx_nlg_f32",
+  "v_cmpx_nlg_f32",
+  "v_cmp_ngt_f32",
+  "v_cmp_ngt_f32",
+  "v_cmpx_ngt_f32",
+  "v_cmpx_ngt_f32",
+  "v_cmp_nle_f32",
+  "v_cmp_nle_f32",
+  "v_cmpx_nle_f32",
+  "v_cmpx_nle_f32",
+  "v_cmp_neq_f32",
+  "v_cmp_neq_f32",
+  "v_cmpx_neq_f32",
+  "v_cmpx_neq_f32",
+  "v_cmp_nlt_f32",
+  "v_cmp_nlt_f32",
+  "v_cmpx_nlt_f32",
+  "v_cmpx_nlt_f32",
+  "v_cmp_tru_f32",
+  "v_cmp_tru_f32",
+  "v_cmpx_tru_f32",
+  "v_cmpx_tru_f32",
+  "v_cmp_f_i32",
+  "v_cmp_f_i32",
+  "v_cmpx_f_i32",
+  "v_cmpx_f_i32",
+  "v_cmp_lt_i32",
+  "v_cmp_lt_i32",
+  "v_cmpx_lt_i32",
+  "v_cmpx_lt_i32",
+  "v_cmp_eq_i32",
+  "v_cmp_eq_i32",
+  "v_cmpx_eq_i32",
+  "v_cmpx_eq_i32",
+  "v_cmp_le_i32",
+  "v_cmp_le_i32",
+  "v_cmpx_le_i32",
+  "v_cmpx_le_i32",
+  "v_cmp_gt_i32",
+  "v_cmp_gt_i32",
+  "v_cmpx_gt_i32",
+  "v_cmpx_gt_i32",
+  "v_cmp_ne_i32",
+  "v_cmp_ne_i32",
+  "v_cmpx_ne_i32",
+  "v_cmpx_ne_i32",
+  "v_cmp_ge_i32",
+  "v_cmp_ge_i32",
+  "v_cmpx_ge_i32",
+  "v_cmpx_ge_i32",
+  "v_cmp_t_i32",
+  "v_cmp_t_i32",
+  "v_cmpx_t_i32",
+  "v_cmpx_t_i32",
+  "v_cmp_f_u32",
+  "v_cmp_f_u32",
+  "v_cmpx_f_u32",
+  "v_cmpx_f_u32",
+  "v_cmp_lt_u32",
+  "v_cmp_lt_u32",
+  "v_cmpx_lt_u32",
+  "v_cmpx_lt_u32",
+  "v_cmp_eq_u32",
+  "v_cmp_eq_u32",
+  "v_cmpx_eq_u32",
+  "v_cmpx_eq_u32",
+  "v_cmp_le_u32",
+  "v_cmp_le_u32",
+  "v_cmpx_le_u32",
+  "v_cmpx_le_u32",
+  "v_cmp_gt_u32",
+  "v_cmp_gt_u32",
+  "v_cmpx_gt_u32",
+  "v_cmpx_gt_u32",
+  "v_cmp_ne_u32",
+  "v_cmp_ne_u32",
+  "v_cmpx_ne_u32",
+  "v_cmpx_ne_u32",
+  "v_cmp_ge_u32",
+  "v_cmp_ge_u32",
+  "v_cmpx_ge_u32",
+  "v_cmpx_ge_u32",
+  "v_cmp_t_u32",
+  "v_cmp_t_u32",
+  "v_cmpx_t_u32",
+  "v_cmpx_t_u32",
+  "image_sample_lz",
+  "image_store",
+  "buffer_load_dword",
+  "buffer_store_dword",
+  "buffer_store_dwordx2",
+  "ds_read_b32",
+  "ds_read2_b32",
+  "ds_read2st64_b32",
+  "ds_read2_b64",
+  "ds_read_b128",
+  "ds_write_b32",
+  "ds_write_b64",
+  "ds_write2_b32",
+  "ds_write2st64_b32",
+};
+struct opextra { const char *pre; unsigned char fmt; unsigned short op; const char *name; };
+static const struct opextra k_op_extra[] = {
+  {"G10", SOP1, 0x3c, "s_and_saveexec_b32"},
+  {"G7", SOP1, 0x10, "s_bcnt1_i32_b64"},
+  {"G10", SOP2, 0x35, "s_mul_hi_u32"},
+  {"G10", VOP3, 0x360, "v_readlane_b32"},
+  {"G7", VOP2, 0x1, "v_readlane_b32"},
+  {"G10", VOP3, 0x346, "v_lshl_add_u32"},
+  {"G10", VOP3, 0x36d, "v_add3_u32"},
+  {"G10", VOP3, 0x347, "v_add_lshl_u32"},
+  {"G10", VOP3, 0x378, "v_permlanex16_b32"},
+  {"G7", DS, 0x35, "ds_swizzle_b32"},
+};
+#endif

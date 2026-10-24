@@ -242,3 +242,30 @@ int agent_request(u32 cmd) {
   g_shared.cmd = 0;
   return -1;
 }
+
+/* The same, with its arguments, from any thread (the VR and hand threads both ask): one request
+ * at a time. wait_ms: how long the injector may take. *out (if given) = cmd_arg[k] afterwards. */
+static volatile u32 g_call_lock;
+
+int agent_call(u32 cmd, u64 a0, u64 a1, u64 a2, u64 a3, u32 wait_ms, u32 k, u64 *out) {
+  while (__atomic_exchange_n(&g_call_lock, 1, __ATOMIC_ACQUIRE))
+    sceKernelUsleep(1000);
+  g_shared.cmd_arg[0] = a0, g_shared.cmd_arg[1] = a1;
+  g_shared.cmd_arg[2] = a2, g_shared.cmd_arg[3] = a3;
+  u32 seq = g_shared.cmd_seq + 1;
+  g_shared.cmd = cmd;
+  __atomic_store_n(&g_shared.cmd_seq, seq, __ATOMIC_RELEASE);
+  int rc = -1;
+  for (u32 i = 0; i < wait_ms / 10 + 1; i++) {
+    if (__atomic_load_n(&g_shared.cmd_ack, __ATOMIC_ACQUIRE) == seq) {
+      rc = 0;
+      break;
+    }
+    sceKernelUsleep(10000);
+  }
+  g_shared.cmd = 0;
+  if (out && k < 4)
+    *out = g_shared.cmd_arg[k];
+  __atomic_store_n(&g_call_lock, 0, __ATOMIC_RELEASE);
+  return rc;
+}

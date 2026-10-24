@@ -31,6 +31,8 @@ the controller.
   so the picture fills the view at the right scale
 - The controller: the game's in-world DualShock 4 follows your controller's
   orientation (a DualSense works)
+- Hand tracking: hold the controller with both hands and the in-game one sits
+  between them and moves with them, using the PS VR2's own cameras (13.60)
 - Eye distance from your PS VR2's lens setting (used from the second time you
   start the game, since the game asks for it before the headset is up)
 - No PS VR, PS Camera or setup dialog needed: the game sees a connected PS VR
@@ -47,9 +49,13 @@ Known limits:
   needs. Firmware from before PS VR2 came out (like 4.03) doesn't have the
   PS VR2 parts of the system at all, so it can't work there.
 - Only Astro Bot. Other PS VR games each need their own work.
-- The controller has no position tracking (PS VR used the light bar for that),
-  so it is held at a fixed spot in front of you and only its rotation is live.
-  You can move that spot (see Controls).
+- Hand tracking only works with **both hands** on the controller for now.
+  With one hand the PS VR2 loses track of it most of the time, so the
+  controller goes back to its fixed spot in front of you. You can move that
+  spot (see Controls).
+- Hand tracking is on firmware **13.60** only for now. On other firmware the
+  controller stays at its fixed spot and only its rotation is live, like
+  before.
 - When the game shows its pause menu, the TV shows the headset view rather
   than the 2D menu a PS4 put on the TV.
 
@@ -134,8 +140,8 @@ first and embedded in it.
 
 - `agent/` runs inside the game: the PS VR emulation (`hooks.c`, `vr.c`), the
   PS VR2 output and tracking (`vr2.c`), the GPU compatibility layer (`gen1.c`),
-  the PS5-library fixes (`ps5compat.c`) and the TV picture (`mirror.c`, with
-  its GCN shader in `mirror.s`).
+  the PS5-library fixes (`ps5compat.c`), the TV picture (`mirror.c`, with
+  its GCN shader in `mirror.s`) and hand tracking (`hand.c`).
 - `payload/` is the loader: it builds the libraries and the shader on first
   run (`prepare.c`, `fself.c`, `rdna2gcn.c`, `selfpager.c`), puts the agent
   into the game (`main.c`, `pt.c`) and serves its requests.
@@ -143,20 +149,20 @@ first and embedded in it.
   `tools/gen_rdna2gcn_tables.py` writes the shader translator's opcode table
   from `llvm-mc` encodings, and `tools/gcn_asm.py` assembles `agent/mirror.s`.
 
-## Hand tracking (work in progress)
+## Hand tracking
 
-Not in this release. The goal is for the in-game controller to follow your
-hands instead of hanging at a fixed spot. PS VR2 does hand tracking with its
-own cameras, and my other project [PS5VR](https://theghostonline.dev/theghostonline/PS5VR) already runs it in a
-native PS5 app, so the API and the models are known. Where it's at:
+The PS VR2 tracks your hands with its own cameras, through a system library
+my other project [PS5VR](https://theghostonline.dev/theghostonline/PS5VR) runs in a native app.
+Here it runs inside the PS4 game. Its neural networks are 27 GPU shaders made
+for the PS5's GPU, so they're translated to run in the game's PS4-mode GPU
+context, the same way the reprojection shader is.
 
-1. Done: the hand tracking library's API, the model files it loads and the
-   27 GPU shaders inside them are extracted and mapped.
-2. Next: translate those shaders so they run in the game's PS4-mode GPU
-   context, like the reprojection shader already does. 19 of them are the
-   easy kind, 8 use PS5-only features and need more work.
-3. Then: feed the models and the headset camera to it from inside the game,
-   and place the controller between your palms.
+When both palms are seen around the controller, the in-game controller sits
+between them (AstroQuest's rule) and turns with the line between your hands.
+Let go with one hand and it goes back to its spot.
+
+Nothing to set up. The first start after updating takes a few seconds longer
+while the payload prepares the library.
 
 ## How it works
 

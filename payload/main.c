@@ -131,7 +131,7 @@ static void notify(const char *fmt, ...) {
  * into the sandbox and deleted them after: that writes into the /mnt tmpfs every sandbox shares,
  * and loading from it could panic the kernel ("recursing on non recursive lockmgr tmpfs"). */
 static const char *const g_libs[] = {"libSceAgcDriver.sprx", "libSceAgc.sprx", "libSceHmd2.sprx",
-                                     "libSceVrTracker2.sprx"};
+                                     "libSceVrTracker2.sprx", "libSceVrHand.sprx"};
 /* The game's sandbox is /mnt/sandbox/CUSA12392_NNN, usually _000; the newest one is the
  * running game's. */
 static char g_sandbox_libs[96] = "/mnt/sandbox/CUSA12392_000/astrobotvr2";
@@ -1439,6 +1439,72 @@ static int inject(pid_t pid) {
   return -1;
 }
 
+/* ---- hand tracking (libSceVrHand in the game) ---- */
+/* CMD_MODEL: libSceVrHand's model id cmd_arg[0] (1 = handCenter_00, 2/6 = handPose_00/_02) read
+ * from the system's own copy into the game's buffer (cmd_arg[1], cmd_arg[2] bytes); the game's
+ * sandbox has no /system/priv. Answer in cmd_arg[3]: bytes, -1 = not read, -2 = buffer too small. */
+static void serve_model(pid_t pid, uint64_t shared, const volatile uint64_t *arg) {
+  uint64_t id = arg[0], buf = arg[1], size = arg[2];
+  int64_t got = -1;
+  char path[96] = "";
+  if (id >= 1 && id <= 6 && ((0x46 >> id) & 1) && buf && size) {
+    snprintf(path, sizeof path, "/system/priv/vr_hand_ro/%s_%02d.bin",
+             (id & 1) ? "handCenter" : "handPose", (int)((id & 1) ? (id - 1) / 2 : (id - 2) / 2));
+    int fd = open(path, O_RDONLY);
+    static uint8_t chunk[1 << 20];
+    if (fd >= 0) {
+      got = 0;
+      for (;;) {
+        uint64_t left = size - (uint64_t)got, want = left < sizeof chunk ? left : sizeof chunk;
+        ssize_t n = want ? read(fd, chunk, want) : 0;
+        if (n <= 0)
+          break;
+        if (kernel_proc_copyin(pid, chunk, buf + (uint64_t)got, (size_t)n) != 0) {
+          got = -1;
+          break;
+        }
+        got += n;
+      }
+      uint8_t more;
+      if (got == (int64_t)size && read(fd, &more, 1) == 1)
+        got = -2;
+      close(fd);
+    }
+  }
+  say("hand model %lu <- %s: %ld (buffer %lu bytes)", (unsigned long)id, path, (long)got,
+      (unsigned long)size);
+  kernel_proc_copyin(pid, &got, shared + offsetof(struct a_shared_head, cmd_arg) + 24, 8);
+}
+
+/* CMD_CAMERA: libSceHmd2 opens the headset cameras (/dev/hmd2_image, /dev/hmd2_leddet) for
+ * libSceVrHand, and an app's credentials are refused them (0x8a721003). The game gets this
+ * payload's capabilities (its authid and attributes stay its own), as PS5VR's helper does for
+ * PS5VR ("elevate <pid> 1"). Only asked for while hand tracking starts: cmd_arg[0] = 1 raises
+ * them, 0 gives the game its own back (once the cameras are open). Answer in cmd_arg[0]. */
+static uint8_t g_game_caps[16];
+static pid_t g_game_caps_pid = -1;
+
+static void open_cameras(pid_t pid, uint64_t shared, uint64_t raise) {
+  uint8_t caps[16] = {0}, mine[16] = {0};
+  int64_t rc = -1;
+  if (!raise) {
+    if (g_game_caps_pid == pid)
+      rc = kernel_set_ucred_caps(pid, g_game_caps);
+    if (rc == 0)
+      g_game_caps_pid = -1;
+    say("cameras: the game's own capabilities back (%ld)", (long)rc);
+  } else if (kernel_get_ucred_caps(pid, caps) == 0 && kernel_get_ucred_caps(getpid(), mine) == 0) {
+    if (g_game_caps_pid != pid) {
+      memcpy(g_game_caps, caps, sizeof caps);
+      g_game_caps_pid = pid;
+    }
+    rc = kernel_set_ucred_caps(pid, mine);
+    say("cameras: game capabilities %016lx%016lx -> the payload's (%ld)",
+        *(unsigned long *)(caps + 8), *(unsigned long *)caps, (long)rc);
+  }
+  kernel_proc_copyin(pid, &rc, shared + offsetof(struct a_shared_head, cmd_arg), 8);
+}
+
 /* Relay the agent's log and serve its requests until the game ends (0) or a newer injector
  * asks this one to leave (1). */
 static int serve(pid_t pid, intptr_t proc, int adopted) {
@@ -1470,7 +1536,7 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
       }
       rpos = sh.log_wpos;
     }
-    if (sh.cmd >= 2 && sh.cmd <= 9 && sh.cmd_seq != sh.cmd_ack) {
+    if (sh.cmd >= 2 && sh.cmd <= 11 && sh.cmd_seq != sh.cmd_ack) {
       if (sh.cmd == 2)
         say("resolved %d late imports", resolve_missing(pid));
       else if (sh.cmd == 5) {
@@ -1497,6 +1563,10 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
         kernel_proc_copyout(pid, sh.cmd_arg[1], nid, 15);
         override_import(pid, sh.cmd_arg[0], nid, sh.cmd_arg[2]);
       }
+      else if (sh.cmd == 10)
+        serve_model(pid, shared, sh.cmd_arg);
+      else if (sh.cmd == 11)
+        open_cameras(pid, shared, sh.cmd_arg[0]);
       kernel_proc_copyin(pid, &sh.cmd_seq, shared + offsetof(struct a_shared_head, cmd_ack), 4);
     }
     if (sh.repatch) {

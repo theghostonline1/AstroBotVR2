@@ -97,6 +97,68 @@ static int build_shader(const unsigned char *hmd2, const char *dir, const struct
   return 0;
 }
 
+/* One library: decrypted, checked against the profile, ABI 3 (Hmd2: its SDK version stub and
+ * the reprojection shader), fake-signed into libdir. VideoOut (fw->libs[4]) is only checked. */
+static int build_lib(const struct astro_lib *l, const char *dir, const char *libdir,
+                     const struct astro_firmware *fw, int check_only) {
+  char path[256], tmp[264];
+  snprintf(path, sizeof path, "/system/common/lib/%s.sprx", l->name);
+  int fd = open(path, O_RDONLY);
+  if (fd < 0)
+    return say("prepare: can't open %s (errno %d)", path, errno), -1;
+  char *elf = 0;
+  uint64_t size = 0;
+  int rc = decrypt_self(fd, &elf, &size);
+  close(fd);
+  if (rc != 0 || !elf)
+    return say("prepare: can't decrypt %s (%d)", path, rc), -1;
+  unsigned char digest[32];
+  char hx[65];
+  fself_sha256(elf, size, digest);
+  hex(digest, hx);
+  if (size != l->size || strcmp(hx, l->sha256) != 0) {
+    say("prepare: %s is not the FW %s build (size %lu, sha256 %s): unsupported firmware",
+        l->name, fw->name, (unsigned long)size, hx);
+    munmap(elf, size);
+    return -1;
+  }
+  if (check_only) {
+    munmap(elf, size);
+    return 0;
+  }
+  unsigned char *e = (unsigned char *)elf;
+  e[8] = 3; /* EI_ABIVERSION */
+  if (!strcmp(l->name, "libSceHmd2")) {
+    long at = va_to_off(e, fw->hmd_sdk_plt, 0);
+    /* mov dword [rdi], 0x08050001 ; xor eax, eax ; ret */
+    static const unsigned char stub[16] = {0xc7, 0x07, 0x01, 0x00, 0x05, 0x08, 0x31, 0xc0,
+                                           0xc3, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc};
+    if (at < 0 || memcmp(e + at, fw->hmd_sdk_orig, 6) != 0) {
+      munmap(elf, size);
+      return say("prepare: Hmd2's SDK version stub is not where expected"), -1;
+    }
+    memcpy(e + at, stub, 16);
+    if (build_shader(e, dir, fw)) {
+      munmap(elf, size);
+      return -1;
+    }
+  }
+  size_t need = fself_make(e, size, PAID, FSELF_PTYPE_FAKE, 0, 0);
+  unsigned char *out = malloc(need);
+  size_t got = out ? fself_make(e, size, PAID, FSELF_PTYPE_FAKE, out, need) : 0;
+  munmap(elf, size);
+  snprintf(path, sizeof path, "%s/%s.sprx", libdir, l->name);
+  snprintf(tmp, sizeof tmp, "%s.new", path);
+  if (!got || write_file(tmp, out, got) != 0 || rename(tmp, path) != 0) {
+    free(out);
+    unlink(tmp);
+    return say("prepare: can't write %s (errno %d)", path, errno), -1;
+  }
+  free(out);
+  say("prepare: %s ready (%lu bytes)", path, (unsigned long)got);
+  return 0;
+}
+
 int prepare(const char *dir, const struct astro_firmware *fw) {
   if (!fw)
     return -1;
@@ -116,68 +178,23 @@ int prepare(const char *dir, const struct astro_firmware *fw) {
     snprintf(path, sizeof path, "%s/%s.sprx", libdir, fw->libs[i].name);
     have = access(path, R_OK) == 0;
   }
-  if (have)
-    return 0;
-  unlink(marker); /* an interrupted build must never look complete */
-  say("prepare: building the PS VR2 libraries and shader from this console's firmware");
-  for (unsigned i = 0; i < 5; i++) {
-    const struct astro_lib *l = &fw->libs[i];
-    if (!l->name)
-      continue;
-    snprintf(path, sizeof path, "/system/common/lib/%s.sprx", l->name);
-    int fd = open(path, O_RDONLY);
-    if (fd < 0)
-      return say("prepare: can't open %s (errno %d)", path, errno), -1;
-    char *elf = 0;
-    uint64_t size = 0;
-    int rc = decrypt_self(fd, &elf, &size);
-    close(fd);
-    if (rc != 0 || !elf)
-      return say("prepare: can't decrypt %s (%d)", path, rc), -1;
-    unsigned char digest[32];
-    char hx[65];
-    fself_sha256(elf, size, digest);
-    hex(digest, hx);
-    if (size != l->size || strcmp(hx, l->sha256) != 0) {
-      say("prepare: %s is not the FW %s build (size %lu, sha256 %s): unsupported firmware",
-          l->name, fw->name, (unsigned long)size, hx);
-      munmap(elf, size);
-      return -1;
-    }
-    if (i == 4) { /* VideoOut stays installed and unmodified; validate its layout only. */
-      munmap(elf, size);
-      continue;
-    }
-    unsigned char *e = (unsigned char *)elf;
-    e[8] = 3; /* EI_ABIVERSION */
-    if (!strcmp(l->name, "libSceHmd2")) {
-      long at = va_to_off(e, fw->hmd_sdk_plt, 0);
-      /* mov dword [rdi], 0x08050001 ; xor eax, eax ; ret */
-      static const unsigned char stub[16] = {0xc7, 0x07, 0x01, 0x00, 0x05, 0x08, 0x31, 0xc0,
-                                             0xc3, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc};
-      if (at < 0 || memcmp(e + at, fw->hmd_sdk_orig, 6) != 0) {
-        munmap(elf, size);
-        return say("prepare: Hmd2's SDK version stub is not where expected"), -1;
-      }
-      memcpy(e + at, stub, 16);
-      if (build_shader(e, dir, fw)) {
-        munmap(elf, size);
+  if (!have) {
+    unlink(marker); /* an interrupted build must never look complete */
+    say("prepare: building the PS VR2 libraries and shader from this console's firmware");
+    for (unsigned i = 0; i < 5; i++)
+      if (fw->libs[i].name && build_lib(&fw->libs[i], dir, libdir, fw, i == 4))
         return -1;
-      }
-    }
-    size_t need = fself_make(e, size, PAID, FSELF_PTYPE_FAKE, 0, 0);
-    unsigned char *out = malloc(need);
-    size_t got = out ? fself_make(e, size, PAID, FSELF_PTYPE_FAKE, out, need) : 0;
-    munmap(elf, size);
-    snprintf(path, sizeof path, "%s/%s.sprx", libdir, l->name);
-    if (!got || write_file(path, out, got) != 0) {
-      free(out);
-      return say("prepare: can't write %s (errno %d)", path, errno), -1;
-    }
-    free(out);
-    say("prepare: %s ready (%lu bytes)", path, (unsigned long)got);
+    if (write_file(marker, expected, strlen(expected)) != 0)
+      return -1;
   }
-  return write_file(marker, expected, strlen(expected));
+  /* hand tracking's library, where the profile has one: optional, built on its own (also on a
+   * console whose cache an older version made) */
+  if (fw->hand.name) {
+    snprintf(path, sizeof path, "%s/%s.sprx", libdir, fw->hand.name);
+    if (access(path, R_OK) != 0 && build_lib(&fw->hand, dir, libdir, fw, 0) != 0)
+      say("prepare: no hand tracking (%s not made)", fw->hand.name);
+  }
+  return 0;
 }
 
 int dump_firmware(const char *dir) {

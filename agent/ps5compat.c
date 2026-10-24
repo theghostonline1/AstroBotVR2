@@ -47,6 +47,50 @@ static void *ps5_thread_entry(void *p) {
   return g_tramp[(u64)p].entry(g_tramp[(u64)p].arg);
 }
 
+/* Thread attributes a PS5 library sets that a PS4 process may refuse: failures are logged. */
+static int attr_affinity(void *attr, u64 mask) {
+  int rc = scePthreadAttrSetaffinity(attr, mask);
+  if (rc != 0)
+    LOG("ps5 thread: affinity 0x%lx refused (0x%x)", mask, rc);
+  return rc;
+}
+static int attr_sched(void *attr, const s32 *param) {
+  int rc = scePthreadAttrSetschedparam(attr, param);
+  if (rc != 0)
+    LOG("ps5 thread: priority %d refused (0x%x)", param ? *param : -1, rc);
+  return rc;
+}
+static int attr_inherit(void *attr, int inherit) {
+  int rc = scePthreadAttrSetinheritsched(attr, inherit);
+  if (rc != 0)
+    LOG("ps5 thread: inheritsched %d refused (0x%x)", inherit, rc);
+  return rc;
+}
+
+/* VrHand's one-time GPU toolkit setup (its sub_769e0): Agc's init for toolkit version 0xd answers
+ * 0x8a6c001f (shader already made) because Hmd2 ran the same init in this Agc first, so the
+ * toolkit's shaders are there: that is success. */
+static int hand_mprotect(void *addr, size_t len, int prot) {
+  int rc = sceKernelMprotect(addr, len, prot);
+  if (rc != 0)
+    LOG("hand: mprotect(%p, 0x%lx, 0x%x) -> 0x%x", addr, (unsigned long)len, prot, rc);
+  return rc;
+}
+static int hand_tk_a(void *p, u32 v) {
+  int rc = sceAgcToolkitA ? sceAgcToolkitA(p, v) : -1;
+  if ((u32)rc == 0x8a6c001f)
+    rc = 0;
+  if (rc != 0)
+    LOG("hand: Agc toolkit init (0x%x) -> 0x%x", v, rc);
+  return rc;
+}
+static int hand_tk_b(void *p) {
+  int rc = sceAgcToolkitB ? sceAgcToolkitB(p) : -1;
+  if (rc != 0)
+    LOG("hand: Agc toolkit setup -> 0x%x", rc);
+  return rc;
+}
+
 static int ps5_pthread_create(void *thr, const void *attr, void *(*entry)(void *), void *arg,
                               const char *name) {
   u32 i = __atomic_fetch_add(&g_ntramp, 1, __ATOMIC_SEQ_CST);
@@ -54,7 +98,10 @@ static int ps5_pthread_create(void *thr, const void *attr, void *(*entry)(void *
     return scePthreadCreate(thr, attr, entry, arg, name);
   g_tramp[i].entry = entry;
   g_tramp[i].arg = arg;
-  return scePthreadCreate(thr, attr, ps5_thread_entry, (void *)(u64)i, name);
+  int rc = scePthreadCreate(thr, attr, ps5_thread_entry, (void *)(u64)i, name);
+  if (rc != 0)
+    LOG("ps5 thread: %s not created (0x%x)", name ? name : "?", rc);
+  return rc;
 }
 
 /* ---------------------------------------------------------------- app info, status, SDK */
@@ -63,6 +110,18 @@ static int appinfo_with_vr2(int pid, u8 *info) {
   int rc = sceKernelGetAppInfo(pid, info);
   if (rc == 0 && info) {
     *(u32 *)(info + 0x4c) |= 0x400;
+    if (info[0x4b] == 1)
+      info[0x4b] = 0;
+  }
+  return rc;
+}
+
+/* VrHand reads the app info through libkernel's sized variant (d7xu4QDJw8Q, 0x98 bytes) and refuses
+ * an app without attribute3 0x04000000 (hand tracking) with 0x8a87001e. */
+static int appinfo_with_hands(int pid, u8 *info, size_t size) {
+  int rc = sceKernelGetAppInfoSized(pid, info, size);
+  if (rc == 0 && info && size >= 0x50) {
+    *(u32 *)(info + 0x4c) |= 0x04000400;
     if (info[0x4b] == 1)
       info[0x4b] = 0;
   }
@@ -217,4 +276,23 @@ void ps5compat_install(const int h[NLIBS]) {
     vr2_override(vo, NID_sceKernelIsPs4Process, (void *)is_ps4_for_thread);
     vr2_override(vo, NID_get_authinfo, (void *)authinfo_for_thread);
   }
+}
+
+/* libSceVrHand (hand.c): its threads are PS5-side, its messages go to the log, it gets an SDK
+ * version and the foreground status as the others do. */
+void ps5compat_install_hand(int h) {
+  vr2_override(h, NID_scePthreadCreate, (void *)ps5_pthread_create);
+  vr2_override(h, "hcuQgD53UxM", (void *)lib_printf);
+  vr2_override(h, "fffwELXNVFA", (void *)lib_fprintf);
+  vr2_override(h, "YQ0navp+YIc", (void *)lib_puts);
+  vr2_override(h, "MpxhMh8QFro", (void *)lib_fwrite);
+  vr2_override(h, NID_sceKernelGetProsperoCompiledSdkVersion, (void *)sdk_version);
+  vr2_override(h, NID_sceSystemServiceGetStatus, (void *)status_foreground);
+  vr2_override(h, NID_sceKernelGetAppInfoSized, (void *)appinfo_with_hands);
+  vr2_override(h, NID_scePthreadAttrSetaffinity, (void *)attr_affinity);
+  vr2_override(h, NID_scePthreadAttrSetschedparam, (void *)attr_sched);
+  vr2_override(h, NID_scePthreadAttrSetinheritsched, (void *)attr_inherit);
+  vr2_override(h, NID_sceKernelMprotect, (void *)hand_mprotect);
+  vr2_override(h, NID_sceAgcToolkitA, (void *)hand_tk_a);
+  vr2_override(h, NID_sceAgcToolkitB, (void *)hand_tk_b);
 }

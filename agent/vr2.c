@@ -22,10 +22,7 @@ static int g_vh = -1;
 int vr2_override(int handle, const char *nid, void *fn) {
   if (handle < 0)
     return -1;
-  g_shared.cmd_arg[0] = (u64)handle;
-  g_shared.cmd_arg[1] = (u64)nid;
-  g_shared.cmd_arg[2] = (u64)fn;
-  return agent_request(CMD_OVERRIDE);
+  return agent_call(CMD_OVERRIDE, (u64)handle, (u64)nid, (u64)fn, 0, 3000, 0, 0);
 }
 
 struct mod_info {
@@ -452,6 +449,8 @@ static void *vr2_thread(void *arg) {
     LOG("vr2: the headset output could not be started");
     return 0;
   }
+  if (g_tracker_ok)
+    hand_start();
   game_loop();
   return 0;
 }

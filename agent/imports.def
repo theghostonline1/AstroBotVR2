@@ -20,6 +20,11 @@ libkernel.sprx           sceKernelGetAppInfo
 libkernel.sprx           sceKernelIsPs4Process
 libkernel.sprx           sceKernelGetProsperoCompiledSdkVersion
 libkernel.sprx           get_authinfo
+libkernel.sprx           sceKernelGetAppInfoSized=d7xu4QDJw8Q
+libkernel.sprx           scePthreadAttrSetaffinity
+libkernel.sprx           scePthreadAttrSetschedparam
+libkernel.sprx           scePthreadAttrSetinheritsched
+libkernel.sprx           sceKernelMprotect
 libSceUserService.sprx   sceUserServiceGetInitialUser
 libSceSystemService.sprx sceSystemServiceGetStatus
 libSceAudioOut.sprx      sceAudioOutGetPortState
@@ -34,6 +39,8 @@ libSceVideodec2.sprx     sceVideodec2QueryComputeMemoryInfo
 libSceVideodec2.sprx     sceVideodec2AllocateComputeQueue
 libSceVideodec2.sprx     sceVideodec2ReleaseComputeQueue
 # in the PS5 libraries the agent loads (resolved once they are up)
+libSceAgc.sprx           sceAgcToolkitA=23LRUSvYu1M
+libSceAgc.sprx           sceAgcToolkitB=BfBDZGbti7A
 libSceAgcDriver.sprx     sceAgcDriverSubmitDcb
 libSceAgcDriver.sprx     sceAgcDriverSubmitAcb
 libSceAgcDriver.sprx     sceAgcDriverSubmitAcbF5=F5ZTyyVUHTs
@@ -56,3 +63,14 @@ libSceVrTracker2.sprx    sceVrTracker2QueryMemory
 libSceVrTracker2.sprx    sceVrTracker2Initialize
 libSceVrTracker2.sprx    sceVrTracker2RegisterDevice
 libSceVrTracker2.sprx    sceVrTracker2GetResult
+libSceAgc.sprx           sceAgcCreateShader
+libSceAgcDriver.sprx     sceAgcDriverAddEqEvent
+libSceAgcDriver.sprx     sceAgcDriverDeleteEqEvent
+# what libSceVrHand submits its compute work with: (queue, desc, arg), like SubmitAcbF5
+libSceAgcDriver.sprx     sceAgcDriverSubmitAcbHb3=Hb3p8BJm2PI
+# libSceVrHand: hand tracking, loaded once the headset output runs (hand.c)
+libSceVrHand.sprx        sceVrHandInitialize
+libSceVrHand.sprx        sceVrHandFinalize
+libSceVrHand.sprx        sceVrHandStart
+libSceVrHand.sprx        sceVrHandStop
+libSceVrHand.sprx        sceVrHandGetResult

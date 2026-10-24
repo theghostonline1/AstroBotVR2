@@ -288,6 +288,49 @@ so the agent does the same: the AUX port plays silence, and the music port is
 opened as a second main port, which only the headphones get. (AstroQuest
 mutes the AUX port too.)
 
+## 9. Hand tracking
+
+PS VR2 hand tracking is `libSceVrHand`. It's a PS5-only library like Hmd2:
+the payload builds a fake-signed copy on first run (13.60 only for now) and
+the agent loads it in the game once the headset picture has run for two
+seconds (`agent/hand.c`). It needs a few things a PS4 process doesn't have:
+
+- **Its models.** It asks VrTracker2 for `handCenter_00` and `handPose_00`
+  from `/system/priv/vr_hand_ro`, which the game's sandbox can't read. Its
+  import of that call is answered by the agent, and the payload copies the
+  system's files into the game's buffer.
+- **The headset cameras.** Hmd2 opens `/dev/hmd2_image` and
+  `/dev/hmd2_leddet` for it, which an app is refused. The payload lends the
+  game its own capabilities while VrHand starts, then gives the game its own
+  back.
+- **App info.** VrHand checks the app's attribute3 for the hand tracking bit,
+  through libkernel's sized app info call, which the agent answers with the
+  bit set.
+- **Its GPU work.** The networks are 27 RDNA compute shaders in the model
+  files. Each one goes through the same translator as Hmd2's shader when
+  VrHand creates it (`sceAgcCreateShader`), and its register list is pointed at
+  the translation. 8 of them are wave32, which a PS4-mode GPU can't run: they
+  run as wave64 with only the low 32 lanes on, each wave32 of a group in its
+  own wave64, with the thread ids worked out at the start; their lane masks
+  stay 32-bit, and the SGPR they use for spare scalars (VCC_HI) moves to an
+  SGPR of its own. Buffer descriptors get a gfx7 dword 3 for each access and
+  their own one back after. Command buffers get the same gen1 packet forms as
+  Hmd2's.
+  VrHand waits on a GPU event a gen1 queue never raises, so its end-of-buffer
+  writes a fresh label value every submit and the wait polls it.
+
+The translation was checked by running each of the 27 shaders twice from
+memory captured in the game, once as VrHand's RDNA code and once as the
+translation, with one set of instruction semantics: all 175 dispatches of a
+frame come out the same. The detection network was also checked against
+what the console's GPU wrote, one dispatch at a time.
+
+The result is read 30 times a second. When both palms are seen 5 to 32 cm
+apart, the controller sits between them, 1.5 cm up and 3.5 cm ahead, and its
+heading follows the line between your hands (AstroQuest's rule). With one
+hand on the controller VrHand keeps losing track of it, so one hand isn't
+used yet.
+
 ## Where the time went
 
 The hard part wasn't the PS VR emulation, which AstroQuest had already mapped

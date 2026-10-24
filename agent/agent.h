@@ -86,7 +86,14 @@ struct size_align {
                      * /astrobotvr2/<name>; cmd_arg[1] = 1: done with it */
 #define CMD_SAVE_IPD 8 /* injector: keep cmd_arg[0] (micrometres) for the next start */
 #define CMD_NOTIFY 9 /* injector: show (char *)cmd_arg[0] as a PS5 notification */
+#define CMD_MODEL 10 /* injector: libSceVrHand model cmd_arg[0] into cmd_arg[1] (cmd_arg[2] bytes);
+                      * cmd_arg[3] = bytes read, -1 failed, -2 buffer too small */
+#define CMD_CAMERA 11 /* injector: cmd_arg[0] = 1: let the game open the headset cameras (raise its
+                       * credentials), 0: done, its own back; cmd_arg[0] = 0 or -1 failed */
+/* agent_request: the VR thread's bring-up only (cmd_arg[] set first, no lock); any thread once
+ * hand tracking runs uses agent_call. */
 int agent_request(u32 cmd);
+int agent_call(u32 cmd, u64 a0, u64 a1, u64 a2, u64 a3, u32 wait_ms, u32 k, u64 *out);
 
 /* Imports: one function pointer per entry of imports.def. */
 #define IMP(ret, name, args) extern ret(*name) args;

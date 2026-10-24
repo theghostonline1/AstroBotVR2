@@ -109,21 +109,26 @@ def vopc(name):
 
 
 # ---- scalar ----
-for n in ("s_mov_b32", "s_abs_i32"):
+for n in ("s_mov_b32", "s_abs_i32", "s_not_b32", "s_bcnt1_i32_b32", "s_flbit_i32"):
     add("SOP1", n, n + " s0, s1")
 for n in ("s_mov_b64", "s_not_b64", "s_and_saveexec_b64"):
     add("SOP1", n, n + " s[0:1], s[2:3]")
 add("SOP1", "s_andn1_saveexec_b64", "s_andn1_saveexec_b64 s[0:1], s[2:3]", "s_mov_b64 s[0:1], s[2:3]")
+# wave32 lane-mask ops: rewritten as their 64-bit forms (rdna2gcn.c, wave32 to wave64)
+add10("SOP1", "s_and_saveexec_b32", "s_and_saveexec_b32 s0, s1")
+add7("SOP1", "s_bcnt1_i32_b64", "s_bcnt1_i32_b64 s0, s[2:3]")
 for n in ("s_add_i32", "s_add_u32", "s_sub_i32", "s_cselect_b32", "s_bfm_b32", "s_lshl_b32",
-          "s_lshr_b32", "s_ashr_i32", "s_mul_i32", "s_min_i32", "s_min_u32", "s_xor_b32"):
+          "s_lshr_b32", "s_ashr_i32", "s_mul_i32", "s_min_i32", "s_min_u32", "s_xor_b32",
+          "s_and_b32", "s_andn2_b32", "s_or_b32"):
     add("SOP2", n, n + " s0, s1, s2")
-for n in ("s_and_b64", "s_cselect_b64", "s_nor_b64", "s_or_b64", "s_andn2_b64", "s_orn2_b64"):
+for n in ("s_and_b64", "s_cselect_b64", "s_nor_b64", "s_or_b64", "s_andn2_b64", "s_orn2_b64",
+          "s_xor_b64"):
     add("SOP2", n, n + " s[0:1], s[2:3], s[4:5]")
 add10("SOP2", "s_mul_hi_u32", "s_mul_hi_u32 s0, s1, s2")
 for n in ("s_cmp_eq_u32", "s_cmp_lg_u32", "s_cmp_eq_i32", "s_cmp_lg_i32", "s_cmp_ge_u32", "s_cmp_gt_u32", "s_cmp_le_u32",
           "s_cmp_lt_u32", "s_cmp_ge_i32", "s_cmp_gt_i32", "s_cmp_le_i32", "s_cmp_lt_i32"):
     add("SOPC", n, n + " s0, s1")
-for n in ("s_movk_i32", "s_addk_i32"):
+for n in ("s_movk_i32", "s_addk_i32", "s_cmpk_lt_i32"):
     add("SOPK", n, n + " s0, 0x1")
 for n in ("s_branch", "s_cbranch_scc0", "s_cbranch_scc1", "s_cbranch_vccz", "s_cbranch_vccnz",
           "s_cbranch_execz", "s_cbranch_execnz"):
@@ -141,12 +146,12 @@ for n, reg in (("s_buffer_load_dword", "s4"), ("s_buffer_load_dwordx2", "s[4:5]"
 
 # ---- vector ALU ----
 for n in ("v_cvt_f32_i32", "v_cvt_f32_u32", "v_cvt_u32_f32", "v_exp_f32", "v_log_f32", "v_mov_b32",
-          "v_rcp_f32", "v_rcp_iflag_f32", "v_rsq_f32", "v_sqrt_f32"):
+          "v_rcp_f32", "v_rcp_iflag_f32", "v_rsq_f32", "v_sqrt_f32", "v_movrels_b32"):
     vop1(n)
 add("VOP1", "v_readfirstlane_b32", "v_readfirstlane_b32 s0, v1", flags=F_SDST)
 for n in ("v_add_f32", "v_sub_f32", "v_subrev_f32", "v_mul_f32", "v_mac_f32", "v_max_f32",
           "v_min_f32", "v_max_i32", "v_min_i32", "v_min_u32", "v_mul_u32_u24", "v_lshlrev_b32",
-          "v_lshrrev_b32", "v_ashrrev_i32", "v_and_b32", "v_xor_b32"):
+          "v_lshrrev_b32", "v_ashrrev_i32", "v_and_b32", "v_xor_b32", "v_or_b32"):
     vop2(n)
 for n, g7 in (("v_add_nc_u32", "v_add_i32"), ("v_sub_nc_u32", "v_sub_i32"),
               ("v_subrev_nc_u32", "v_subrev_i32")):
@@ -160,10 +165,11 @@ add("VOP2", "v_cndmask_b32", "v_cndmask_b32_e32 v0, v1, v2, vcc", flags=F_COND)
 add("VOP3", "v_cndmask_b32", "v_cndmask_b32_e64 v0, v1, v2, s[0:1]", flags=F_COND)
 add("VOP2", "v_madak_f32", "v_madak_f32 v0, v1, v2, 0x1")
 add("VOP2", "v_madmk_f32", "v_madmk_f32 v0, v1, 0x1, v2")
-for n in ("v_mad_f32", "v_med3_f32"):
+for n in ("v_mad_f32", "v_med3_f32", "v_bfe_u32", "v_mad_u32_u24"):
     add("VOP3", n, n + " v0, v1, v2, v3")
 for n in ("v_mul_lo_u32", "v_mul_hi_u32", "v_mul_hi_i32"):
     add("VOP3", n, n + " v0, v1, v2")
+add("VOP3", "v_mad_u64_u32", "v_mad_u64_u32 v[0:1], s[0:1], v1, v2, v[4:5]", flags=F_CARRY)
 add10("VOP3", "v_readlane_b32", "v_readlane_b32 s0, v1, s2")
 add7("VOP2", "v_readlane_b32", "v_readlane_b32 s0, v1, s2")
 add10("VOP3", "v_lshl_add_u32", "v_lshl_add_u32 v0, v1, 3, v2")
@@ -192,6 +198,8 @@ for n, t in (("ds_read_b32", "v1, v4"), ("ds_read2_b32", "v[0:1], v4 offset0:1 o
     add("DS", n, "%s %s" % (n, t), flags=F_DSREAD)
 add("DS", "ds_write_b32", "ds_write_b32 v4, v1")
 add("DS", "ds_write_b64", "ds_write_b64 v4, v[0:1]")
+for n in ("ds_write2_b32", "ds_write2st64_b32"):
+    add("DS", n, n + " v4, v1, v2 offset0:1 offset1:2")
 add7("DS", "ds_swizzle_b32", "ds_swizzle_b32 v0, v1 offset:0x401f")
 
 FMTS = ["SOP1", "SOP2", "SOPC", "SOPK", "SOPP", "SMEM", "VOP1", "VOP2", "VOPC", "VOP3", "MIMG",
@@ -216,4 +224,16 @@ out.append("static const struct opmap k_ops[] = {")
 for (fmt, name, a, b, ns, fl, wd) in rows:
     out.append("  {%s, %d, %d, %d, 0x%x, 0x%x}, /* %s */" % (fmt, ns, fl, wd, a, b, name))
 out.append("};")
+out.append("")
+out.append("#ifdef R2G_WANT_NAMES /* tools only: the mnemonic of each k_ops row and extra define */")
+out.append("static const char *const k_op_names[] = {")
+for (fmt, name, a, b, ns, fl, wd) in rows:
+    out.append("  \"%s\"," % name)
+out.append("};")
+out.append("struct opextra { const char *pre; unsigned char fmt; unsigned short op; const char *name; };")
+out.append("static const struct opextra k_op_extra[] = {")
+for (pre, fmt, name, val) in defs:
+    out.append("  {\"%s\", %s, 0x%x, \"%s\"}," % (pre, fmt, val, name))
+out.append("};")
+out.append("#endif")
 print("\n".join(out))

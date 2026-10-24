@@ -28,6 +28,10 @@ extern volatile u32 g_display_pitch; /* set by ps5compat.c for the linear headse
 void ps5compat_install(const int handles[NLIBS]);
 void ps5compat_mark_thread(void);
 void ps5compat_allow_vr_layout(void);
+void ps5compat_install_hand(int handle);
+
+/* hand.c: PS VR2 hand tracking (libSceVrHand) */
+void hand_start(void); /* hand_palm() is in vr.h */
 
 /* mirror.c: the headset picture on the TV */
 void mirror_start(void);

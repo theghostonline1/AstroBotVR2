@@ -18,6 +18,7 @@ struct astro_firmware {
   unsigned version;
   const char *name;
   struct astro_lib libs[5]; /* last entry validates the unmodified VideoOut */
+  struct astro_lib hand;    /* libSceVrHand for hand tracking (optional: name 0 = none) */
   unsigned hmd_sdk_plt, hmd_shader_va;
   uint8_t hmd_sdk_orig[6];
   unsigned shader_src_dwords, shader_out_dwords;
@@ -160,6 +161,7 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
         {"libSceVrTracker2",1411164,"dfa09f5177d510dba3fda2beb9c8ee0efcda29205bea02ea0d3fcd8e6ad9b611"},
         {0,0,0}, /* upstream did not record VideoOut's hash */
       },
+      .hand = {"libSceVrHand",1169572,"948fe5defe51eabd053e40e82abcee48ebdc3eb700dd961e247b03af4efae395"},
       .hmd_sdk_plt = 0x67a30, .hmd_shader_va = 0x9cf00,
       .hmd_sdk_orig = {0xff,0x25,0x82,0xc8,0x02,0},
       .shader_src_dwords = 3501, .shader_out_dwords = 3853,

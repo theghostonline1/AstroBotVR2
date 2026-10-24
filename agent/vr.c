@@ -61,10 +61,8 @@ static void qrot(const float q[4], const float v[3], float o[3]) {
   o[2] = v[2] + w * tz + (x * ty - y * tx);
 }
 
-/* yaw-only rotation taking -Z to q's forward, and its inverse */
-static void yaw_of(const float q[4], float yaw[4], float inv[4]) {
-  float fx = -2 * (q[0] * q[2] + q[1] * q[3]);
-  float fz = -(1 - 2 * (q[0] * q[0] + q[1] * q[1]));
+/* yaw-only rotation taking -Z to the forward (fx, fz), and its inverse */
+static void yaw_to(float fx, float fz, float yaw[4], float inv[4]) {
   float n = fsqrt(fx * fx + fz * fz), s = 0.0f, c = 1.0f;
   if (n > 1e-4f)
     s = -fx / n, c = -fz / n; /* R_y(a) (0,0,-1) = (-sin a, 0, -cos a) = forward */
@@ -74,6 +72,11 @@ static void yaw_of(const float q[4], float yaw[4], float inv[4]) {
     y = 1, w = 0, m = 1;
   yaw[0] = 0, yaw[1] = y / m, yaw[2] = 0, yaw[3] = w / m;
   inv[0] = 0, inv[1] = -y / m, inv[2] = 0, inv[3] = w / m;
+}
+
+/* ... to q's forward */
+static void yaw_of(const float q[4], float yaw[4], float inv[4]) {
+  yaw_to(-2 * (q[0] * q[2] + q[1] * q[3]), -(1 - 2 * (q[0] * q[0] + q[1] * q[1])), yaw, inv);
 }
 
 static u64 now_us(void) { return sceKernelGetProcessTime(); }
@@ -239,6 +242,66 @@ static void turn_view(int right) {
   LOG("vr: view turned a step to the %s", right ? "right" : "left");
 }
 
+/* ---- the controller in the player's hands (PS VR2 hand tracking, hand.c) ----
+ * AstroQuest's rule (UpdatePad): both palms seen 5 to 32 cm apart hold it at their midpoint, 1.5 cm
+ * up. When the palm line (left to right) is near level (its level part over 0.6 of it), it is the
+ * controller's sideways axis: the heading is pulled towards facing straight out of it at 1.5/s,
+ * and the middle sits 3.5 cm ahead along it (the palms close round the grips, behind it). One
+ * hand alone is not used: libSceVrHand seldom keeps track of a single hand round a controller.
+ * goal: where it is held, in game space. */
+static int pad_in_hands(const float q[4], float dt, float goal[3]) {
+  static const float id[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+  static int held = -1;
+  float l[3], r[3];
+  int ok = g_seat.ok && hand_palm(0, l) && hand_palm(1, r);
+  struct pose gl, gr;
+  float apart = 0.0f;
+  if (ok) {
+    float d[3] = {r[0] - l[0], r[1] - l[1], r[2] - l[2]};
+    apart = fsqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    ok = apart > 0.05f && apart < 0.32f;
+  }
+  if (ok != held) {
+    static u32 logged;
+    if (held >= 0 && logged++ < 20)
+      LOG("vr: controller %s", ok ? "in your hands" : "back at its place (hands not seen)");
+    held = ok;
+  }
+  if (!ok)
+    return 0;
+  to_game(g_seat.pos, g_seat.yaw_inv, l, id, &gl);
+  to_game(g_seat.pos, g_seat.yaw_inv, r, id, &gr);
+  float dx = gr.pos[0] - gl.pos[0], dz = gr.pos[2] - gl.pos[2];
+  for (int i = 0; i < 3; i++)
+    goal[i] = (gl.pos[i] + gr.pos[i]) * 0.5f;
+  goal[1] += 0.015f;
+  if (fsqrt(dx * dx + dz * dz) <= 0.6f * apart)
+    return 1; /* hands one above the other: no heading from them */
+  /* the heading: forward is the palm line turned 90 degrees, (dx, dz) -> (dz, -dx) */
+  float want[4], want_inv[4], have[4], have_inv[4], rot[4];
+  yaw_to(dz, -dx, want, want_inv);
+  qmul(g_pad.align, q, rot);
+  yaw_of(rot, have, have_inv);
+  float delta[4], k = dt * 1.5f;
+  qmul(want, have_inv, delta);
+  if (delta[3] < 0)
+    for (int i = 0; i < 4; i++)
+      delta[i] = -delta[i];
+  if (k > 1.0f)
+    k = 1.0f;
+  float step[4] = {delta[0] * k, delta[1] * k, delta[2] * k, 1.0f - k + delta[3] * k};
+  qnorm(step);
+  qmul(step, g_pad.align, g_pad.align);
+  qnorm(g_pad.align);
+  /* 3.5 cm ahead along the palm line's own heading (forward is -z) */
+  static const float ahead[3] = {0.0f, 0.0f, -0.035f};
+  float o[3];
+  qrot(want, ahead, o);
+  for (int i = 0; i < 3; i++)
+    goal[i] += o[i];
+  return 1;
+}
+
 /* ---- the controller: orientation from libScePad, place in front of the player ---- */
 static void pad_pose(struct tracked *out) {
   float q[4];
@@ -251,23 +314,25 @@ static void pad_pose(struct tracked *out) {
     g_pad.realign = 0;
     LOG("vr: controller heading aligned");
   }
+  u64 t = now_us();
+  float dt = g_pad.shown_ok ? (float)(t - g_pad.shown_t) * 1e-6f : 0.0f, goal[3];
+  int hands = pad_in_hands(q, dt, goal);
   qmul(g_pad.align, q, out->pose.rot);
   qrot(out->pose.rot, g_pad.w, out->ang_vel);
-  /* It hangs off the head's position, not its turn (hands do not swing round when the player
-   * looks about), at the standard place or the player's own, before them whichever way the
-   * view is turned; and glides there rather than jumping (AstroQuest's GetPad). */
-  float o[3];
-  qrot(g_seat.turn, g_pad.own ? g_pad.own_offset : k_pad_offset, o);
-  u64 t = now_us();
-  float goal[3];
-  for (int i = 0; i < 3; i++)
-    goal[i] = g_pad.anchor[i] + o[i];
+  /* Unseen, it hangs off the head's position, not its turn (hands do not swing round when the
+   * player looks about), at the standard place or the player's own, before them whichever way
+   * the view is turned; and glides there rather than jumping (AstroQuest's GetPad). */
+  if (!hands) {
+    float o[3];
+    qrot(g_seat.turn, g_pad.own ? g_pad.own_offset : k_pad_offset, o);
+    for (int i = 0; i < 3; i++)
+      goal[i] = g_pad.anchor[i] + o[i];
+  }
   if (!g_pad.shown_ok) {
     memcpy(g_pad.shown, goal, 12);
     g_pad.shown_ok = 1;
   } else {
-    float dt = (float)(t - g_pad.shown_t) * 1e-6f;
-    float a = dt / (0.30f + dt);
+    float a = dt / ((hands ? 0.035f : 0.30f) + dt);
     for (int i = 0; i < 3; i++)
       g_pad.shown[i] += (goal[i] - g_pad.shown[i]) * a;
   }
