@@ -72,6 +72,30 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
       .av_record = 1,
     },
     {
+      /* Hmd2 has 13.60's layout but 11.60's reprojection shader; the SDK stub (found through
+       * its JMP_SLOT, same GOT slot 0x942b8 as 13.60), VideoOut's port lookup/release (from
+       * the enhanced-attribute export) and both AV sites (each found by its log string) moved.
+       * The AV service records the game as PS VR1, as on 11.60, so av_record is set. */
+      .version = 0x1240, .name = "12.40",
+      .libs = {
+        {"libSceAgcDriver",174688,"b942a5d9c9100a6d8c009b75792d60ec410c98b0d8f37afcf337376ade3008f3"},
+        {"libSceAgc",366600,"2b9a2503287ebc3d1a9b4cdfe3371168e4ebc31bdd85b5e60e4cd6ced08f2867"},
+        {"libSceHmd2",853624,"50da7251eb3e566218139bd3a2554fc51c1aff4c82e2c5cf6e54c64e4e0c50fa"},
+        {"libSceVrTracker2",1411164,"58d9303ed39faf9b559cd31e4d61337ac13eb1e6db22919037f02a23d71a841c"},
+        {"libSceVideoOut",244964,"73fe9115eb261422fff8c72b4649e4ace3d7952e8bbf39d2a8de1075f9f8ff50"},
+      },
+      .hmd_sdk_plt = 0x67420, .hmd_shader_va = 0x9cf00,
+      .hmd_sdk_orig = {0xff,0x25,0x92,0xce,0x02,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x358d4, .vo_lookup = 0x10470, .vo_release = 0x10430,
+      .vo_flags = {0x3007c,0x30018,0x30080,0x30084,0x30088},
+      .av = {
+        {0x41735b,6,{0x0f,0x84,0xfd,0,0,0},{0x66,0x0f,0x1f,0x44,0,0}},
+        {0x431eb8,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
+      },
+      .av_record = 1,
+    },
+    {
       .version = 0x1360, .name = "13.60",
       .libs = {
         {"libSceAgcDriver",174736,"1e0d8e258364c715672a73955fca24c113d5019c0230be1b723084631b81b0cd"},

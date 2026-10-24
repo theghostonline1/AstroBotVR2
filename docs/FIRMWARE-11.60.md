@@ -8,22 +8,27 @@ lists what differs from the 13.60 walkthrough in [HOW-IT-WORKS.md](HOW-IT-WORKS.
 hashes in the profile) but every offset in the 11.60 profile matches, checked in
 11.40 dumps of the five libraries and the AV control service.
 
+12.40 mixes the two: libSceHmd2 has 13.60's size and layout but 11.60's
+reprojection shader. The AV service still records Astro Bot as PS VR1 there, so
+the AV record fix runs as on 11.60. Its offsets are in the table below, each
+found in 12.40 dumps rather than carried over.
+
 ## Firmware profiles
 
 Everything that depends on the firmware is in one place, `common/firmware.h`:
 a profile per firmware, picked by the payload at start. Any other firmware is
 refused as before. A profile holds:
 
-| | 11.60 | 13.60 |
-|---|---|---|
-| libSceHmd2 SDK-version PLT stub | `0x112e00` | `0x67a30` |
-| Hmd2 reprojection shader (RDNA dwords -> GCN dwords) | `0x190f00` (3526 -> 3878) | `0x9cf00` (3501 -> 3853) |
-| libSceVideoOut port lookup / release | `0x10170` / `0x10130` | `0x10400` / `0x103c0` |
-| libSceVideoOut layout permission, enhanced-attribute flags | same as 13.60 | `0x358d4`, `0x3007c` ... |
-| AV service layout-handler branch | `0x41733b` | `0x41739b` |
-| AV service `checkVideoModeForChangeOutput` exit | `0x431f68` | `0x431ed8` |
+| | 11.60 | 12.40 | 13.60 |
+|---|---|---|---|
+| libSceHmd2 SDK-version PLT stub | `0x112e00` | `0x67420` | `0x67a30` |
+| Hmd2 reprojection shader (RDNA dwords -> GCN dwords) | `0x190f00` (3526 -> 3878) | `0x9cf00` (3526 -> 3878) | `0x9cf00` (3501 -> 3853) |
+| libSceVideoOut port lookup / release | `0x10170` / `0x10130` | `0x10470` / `0x10430` | `0x10400` / `0x103c0` |
+| libSceVideoOut layout permission, enhanced-attribute flags | same as 13.60 | same as 13.60 | `0x358d4`, `0x3007c` ... |
+| AV service layout-handler branch | `0x41733b` | `0x41735b` | `0x41739b` |
+| AV service `checkVideoModeForChangeOutput` exit | `0x431f68` | `0x431eb8` | `0x431ed8` |
 
-and the size and SHA-256 of each library on that firmware. On 11.60
+and the size and SHA-256 of each library on that firmware. On 11.60 and 12.40
 libSceVideoOut's hash is checked too, since the agent writes into it. The AV
 patches check the original bytes before writing, as before.
 
