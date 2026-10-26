@@ -76,6 +76,7 @@ a console (reported by the people who sent them); 7.61 and 10.01 haven't yet.
   11.x's `xor eax, eax; jmp` for the video-mode check.
 - 12.20 matches 12.40 byte for byte at every offset and both AV sites; only the
   library builds differ.
+- 13.20 matches 13.60 the same way.
 - The 8.40 AV service file came encrypted, so that profile has no AV sites. On
   a profile like that, or on any firmware without one, the
   payload doesn't start: it decrypts the five libraries and

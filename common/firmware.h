@@ -234,6 +234,29 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
       .av_record = 1,
     },
     {
+      /* From Izzysin's dumps. Every offset and both AV sites match 13.60 byte for byte; only the
+       * library builds differ. av_record is set in case its AV service records the game as PS VR1
+       * like 12.x (the check finds nothing to change otherwise). No libSceVrHand dump yet. */
+      .version = 0x1320, .name = "13.20",
+      .libs = {
+        {"libSceAgcDriver",174736,"88bc6eccae865dd06ca48b29a11c4528f2a7ec124f05349151977d1d01a21253"},
+        {"libSceAgc",383048,"deaedd02cbd0df28bdbf3c5c536ccbe19d9e4d9a4b8df844c7ca1b3d48b1f664"},
+        {"libSceHmd2",853624,"13b7d3dc068a963936d1692e094ac993bd52602fb5f146a5340b0f0f20775925"},
+        {"libSceVrTracker2",1411164,"02bbe0428bfcf7534491dd3b468156b8c5ce09d26f8addbd7b4fa61ab5e724f1"},
+        {"libSceVideoOut",244964,"b3de5201f21ed58ae244bcb3e43a411f34626cf7d665286ce3440d103cf54bc8"},
+      },
+      .hmd_sdk_plt = 0x67a30, .hmd_shader_va = 0x9cf00,
+      .hmd_sdk_orig = {0xff,0x25,0x82,0xc8,0x02,0},
+      .shader_src_dwords = 3501, .shader_out_dwords = 3853,
+      .vo_layout = 0x358d4, .vo_lookup = 0x10400, .vo_release = 0x103c0,
+      .vo_flags = {0x3007c,0x30018,0x30080,0x30084,0x30088},
+      .av = {
+        {0x41739b,6,{0x0f,0x84,0xfd,0,0,0},{0x66,0x0f,0x1f,0x44,0,0}},
+        {0x431ed8,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
+      },
+      .av_record = 1,
+    },
+    {
       .version = 0x1360, .name = "13.60",
       .libs = {
         {"libSceAgcDriver",174736,"1e0d8e258364c715672a73955fca24c113d5019c0230be1b723084631b81b0cd"},
