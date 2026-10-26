@@ -32,7 +32,8 @@ the controller.
 - The controller: the game's in-world DualShock 4 follows your controller's
   orientation (a DualSense works)
 - Hand tracking: hold the controller with both hands and the in-game one sits
-  between them and moves with them, using the PS VR2's own cameras (13.60)
+  between them and moves with them, using the PS VR2's own cameras (13.60 and
+  12.40)
 - Eye distance from your PS VR2's lens setting (used from the second time you
   start the game, since the game asks for it before the headset is up)
 - No PS VR, PS Camera or setup dialog needed: the game sees a connected PS VR
@@ -53,9 +54,9 @@ Known limits:
   With one hand the PS VR2 loses track of it most of the time, so the
   controller goes back to its fixed spot in front of you. You can move that
   spot (see Controls).
-- Hand tracking is on firmware **13.60** only for now. On other firmware the
-  controller stays at its fixed spot and only its rotation is live, like
-  before.
+- Hand tracking is on firmware **13.60** and **12.40** only for now. On other
+  firmware the controller stays at its fixed spot and only its rotation is
+  live, like before.
 - When the game shows its pause menu, the TV shows the headset view rather
   than the 2D menu a PS4 put on the TV.
 

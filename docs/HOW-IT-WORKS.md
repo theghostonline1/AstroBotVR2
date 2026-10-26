@@ -291,7 +291,7 @@ mutes the AUX port too.)
 ## 9. Hand tracking
 
 PS VR2 hand tracking is `libSceVrHand`. It's a PS5-only library like Hmd2:
-the payload builds a fake-signed copy on first run (13.60 only for now) and
+the payload builds a fake-signed copy on first run (13.60 and 12.40 for now) and
 the agent loads it in the game once the headset picture has run for two
 seconds (`agent/hand.c`). It needs a few things a PS4 process doesn't have:
 
