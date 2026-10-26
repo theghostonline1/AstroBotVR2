@@ -54,8 +54,10 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
       .av_record = 1,
     },
     {
-      /* From tvk-source's dumps. The AV control service came encrypted, so av is empty and the
-       * payload saves the firmware files instead of starting (main.c). */
+      /* From tvk-source's dumps (the AV control service from the payload's own dump). Its AV
+       * service is built like 5.50's: the layout gate is a short je made a jmp, and the
+       * video-mode check clears its result (r12d) and leaves through the error path that loads
+       * the stack-guard pointer (r14) its exit reads. */
       .version = 0x761, .name = "7.61",
       .libs = {
         {"libSceAgcDriver",140432,"22783082a1b322273e080bd1a0aed45d27fa658956d25dc3a07fcdee4029aa38"},
@@ -68,6 +70,10 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
       .hmd_sdk_orig = {0xff,0x25,0xb2,0x4c,0x07,0},
       .shader_src_dwords = 3616, .shader_out_dwords = 3861,
       .vo_layout = 0x35624, .vo_lookup = 0xf990, .vo_release = 0xf950,
+      .av = {
+        {0x415129,2,{0x74,0x26},{0xeb,0x26}},
+        {0x42c0c4,5,{0x48,0x89,0xdf,0x4c,0x89},{0x45,0x31,0xe4,0xeb,0x19}},
+      },
       .av_record = 1,
     },
     {
@@ -84,6 +90,56 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
       .hmd_sdk_orig = {0xff,0x25,0xf2,0x70,0x07,0},
       .shader_src_dwords = 3526, .shader_out_dwords = 3878,
       .vo_layout = 0x35664, .vo_lookup = 0xfb50, .vo_release = 0xfb10,
+      .av_record = 1,
+    },
+    {
+      /* From HAKIM's dumps. Hmd2 loads the same reprojection shader as 8.40 and 11.x (same
+       * lengths). sceVideoOutEnhancedAttribute sets three globals here, two dwords and a byte, so
+       * the byte is listed for all three byte slots. The AV service's checks are built as on 5.50:
+       * the layout gate is a short je made a jmp, and the video-mode check clears its result
+       * (r15d) and leaves through an error path that loads the stack-guard pointer (rbx) its exit
+       * reads. */
+      .version = 0x900, .name = "9.00",
+      .libs = {
+        {"libSceAgcDriver",141248,"03990b838c42e8963b1af126f358a70f3277ddefc5c55dec30e367e2b56a2f03"},
+        {"libSceAgc",366488,"b6dd6cb84a3d0f86d38102fbc13d149086be4344e08b887c60769c822ea11782"},
+        {"libSceHmd2",1891240,"699a65b251c760fdb088987922e1700cb9f088da677f4ea6e42bb655b15fd357"},
+        {"libSceVrTracker2",1352844,"2e939520bcc8238408a6cbf8c49cf2a1134d3805c6aa2a66f2dbfd1f7463764c"},
+        {"libSceVideoOut",244484,"155c462473dff342ee1aa8eabf1ea51017cda3133c30acc1f03cbf1970456ad2"},
+      },
+      .hmd_sdk_plt = 0x118490, .hmd_shader_va = 0x194f00,
+      .hmd_sdk_orig = {0xff,0x25,0xc2,0x60,0x07,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x358c4, .vo_lookup = 0x102b0, .vo_release = 0x10270,
+      .vo_flags = {0x30018,0x3001c,0x30078,0x30078,0x30078},
+      .av = {
+        {0x4167dd,2,{0x74,0x2e},{0xeb,0x2e}},
+        {0x430964,5,{0x4c,0x89,0xef,0x4c,0x89},{0x45,0x31,0xff,0xeb,0x16}},
+      },
+      .av_record = 1,
+    },
+    {
+      /* From starman's dumps (PS5 Pro). Hmd2 has 11.x's shader at 11.x's address; VideoOut's
+       * enhanced attribute sets the same three globals as 9.00. The AV service's layout gate is
+       * the short je of 9.00 (made a jmp) and its video-mode check is 11.x's (xor eax and a jump
+       * to the exit). */
+      .version = 0x1001, .name = "10.01",
+      .libs = {
+        {"libSceAgcDriver",174096,"7aa8b6ebf6cc981bc850ebe58e17b7cb95e16a3d98814d75b8409a717ae03cdf"},
+        {"libSceAgc",366584,"6ac34d65e003e8b9d1c0dbf921fe205a42f566480fbee3d5b30061f5cbcbbf47"},
+        {"libSceHmd2",1870744,"140604a0ea5483a688511c3796389fd72285e1ca0fb2b6a98b81ca053c721912"},
+        {"libSceVrTracker2",1378332,"1cf3c43512126ef2bd1bfb0da848af24a82e045743cba0696696509ca546cb2b"},
+        {"libSceVideoOut",244500,"2b21600219b829d98f2346c428ec60d48352d34c59b10f5ac9e9834971625b3a"},
+      },
+      .hmd_sdk_plt = 0x112fe0, .hmd_shader_va = 0x190f00,
+      .hmd_sdk_orig = {0xff,0x25,0xda,0x73,0x07,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x358c4, .vo_lookup = 0x10450, .vo_release = 0x10410,
+      .vo_flags = {0x30018,0x3001c,0x30078,0x30078,0x30078},
+      .av = {
+        {0x417532,2,{0x74,0x2e},{0xeb,0x2e}},
+        {0x431b98,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
+      },
       .av_record = 1,
     },
     {
@@ -125,6 +181,28 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
       .av = {
         {0x41733b,6,{0x0f,0x84,0xfd,0,0,0},{0x66,0x0f,0x1f,0x44,0,0}},
         {0x431f68,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
+      },
+      .av_record = 1,
+    },
+    {
+      /* From Und3adShr3d's dumps. Every offset and both AV sites match 12.40 byte for byte; only
+       * the library builds differ. No libSceVrHand dump yet, so no hand tracking. */
+      .version = 0x1220, .name = "12.20",
+      .libs = {
+        {"libSceAgcDriver",174688,"22ce3a3bf5e7d4e106ce9e601cd7e756bc8631262e1c9f839d692d366acb4a5e"},
+        {"libSceAgc",366600,"c1b1b49cc211420587f950b7194c46fe63873209f44b52f7bc900748d81ed520"},
+        {"libSceHmd2",853624,"767cb7c0181b48764a89d7e483b63f349d567a1ba5b67c0d4bdfb53ce1b3b033"},
+        {"libSceVrTracker2",1411164,"552ddb60df7f704cab4153f5ab659a9500bbd1b0780b6d9e91c75d37b89fd60a"},
+        {"libSceVideoOut",244964,"728fbabef7356b1200f5752da554a3c2e11328082d112908fcfa9b10d3c03c8e"},
+      },
+      .hmd_sdk_plt = 0x67420, .hmd_shader_va = 0x9cf00,
+      .hmd_sdk_orig = {0xff,0x25,0x92,0xce,0x02,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x358d4, .vo_lookup = 0x10470, .vo_release = 0x10430,
+      .vo_flags = {0x3007c,0x30018,0x30080,0x30084,0x30088},
+      .av = {
+        {0x41735b,6,{0x0f,0x84,0xfd,0,0,0},{0x66,0x0f,0x1f,0x44,0,0}},
+        {0x431eb8,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
       },
       .av_record = 1,
     },

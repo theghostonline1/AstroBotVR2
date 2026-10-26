@@ -39,22 +39,30 @@ change or after updating from an older AstroBotVR2.
 The agent learns the firmware through its header: the padding word after
 `ipd_um` now holds it. The header's size and layout are unchanged.
 
-## Older firmware: 5.50, 7.61, 8.40
+## Older firmware: 5.50, 7.61, 8.40, 9.00, 10.01
 
-The same profile, worked out from dumps people sent. None of these has run on
-a console yet.
+The same profile, worked out from dumps people sent. 5.50 and 9.00 have run on
+a console (reported by the people who sent them); 7.61 and 10.01 haven't yet.
 
-| | 5.50 | 7.61 | 8.40 |
-|---|---|---|---|
-| libSceHmd2 SDK-version PLT stub | `0xf4f20` | `0x10d8a0` | `0x117460` |
-| Hmd2 reprojection shader | `0x16cf00` (4524 -> 4943) | `0x189000` (3616 -> 3861) | `0x195000` (3526 -> 3878) |
-| libSceVideoOut port lookup / release | `0xe620` / `0xe5e0` | `0xf990` / `0xf950` | `0xfb50` / `0xfb10` |
-| libSceVideoOut layout permission | `0x314e4` | `0x35624` | `0x35664` |
-| AV service layout-handler branch | `0x40d959` | not yet | not yet |
-| AV service video-mode check | `0x429744` | not yet | not yet |
+| | 5.50 | 7.61 | 8.40 | 9.00 | 10.01 |
+|---|---|---|---|---|---|
+| libSceHmd2 SDK-version PLT stub | `0xf4f20` | `0x10d8a0` | `0x117460` | `0x118490` | `0x112fe0` |
+| Hmd2 reprojection shader | `0x16cf00` (4524 -> 4943) | `0x189000` (3616 -> 3861) | `0x195000` (3526 -> 3878) | `0x194f00` (3526 -> 3878) | `0x190f00` (3526 -> 3878) |
+| libSceVideoOut port lookup / release | `0xe620` / `0xe5e0` | `0xf990` / `0xf950` | `0xfb50` / `0xfb10` | `0x102b0` / `0x10270` | `0x10450` / `0x10410` |
+| libSceVideoOut layout permission | `0x314e4` | `0x35624` | `0x35664` | `0x358c4` | `0x358c4` |
+| libSceVideoOut enhanced-attribute flags | none | none | none | `0x30018`, `0x3001c`, `0x30078` | as 9.00 |
+| AV service layout-handler branch | `0x40d959` | `0x415129` | not yet | `0x4167dd` | `0x417532` |
+| AV service video-mode check | `0x429744` | `0x42c0c4` | not yet | `0x430964` | `0x431b98` |
 
 - Before 9.00, `sceVideoOutEnhancedAttribute` sets only the port's own fields,
-  with no globals to put back, so `vo_flags` is 0 there.
+  with no globals to put back, so `vo_flags` is 0 there. 9.00 sets three
+  (two dwords and a byte) where 11.40 and later set five; the byte is listed
+  in all three byte slots of its profile.
+- 9.00's AV service is built like 5.50's: its layout check is a short `je`
+  (made a `jmp`), and the video-mode check keeps its result in `r15d` and
+  leaves through a shared exit that reads the stack-guard pointer from `rbx`.
+  The patch is `xor r15d, r15d` and a short jump to an error path that loads
+  `rbx` and goes to that exit, so the check returns 0.
 - 7.61's shader has one image sample in the gfx10 NSA form (address registers
   anywhere). The translator copies those addresses into its scratch VGPRs and
   writes a plain gfx7 MIMG. It also needed `s_cmp_eq_i32` and `s_cmp_lg_i32`.
@@ -63,8 +71,13 @@ a console yet.
   (made a `jmp`), and the video-mode check returns through its own exit, which
   loads the stack-guard pointer the epilogue reads: `xor r12d, r12d` and a short
   jump there.
-- The 7.61 and 8.40 AV service files came encrypted, so those two profiles have
-  no AV sites. On a profile like that, or on any firmware without one, the
+- 7.61's AV service is built like 5.50's (same registers, `xor r12d, r12d` and
+  a short jump). 10.01 mixes the two: 9.00's short `je` for the layout check and
+  11.x's `xor eax, eax; jmp` for the video-mode check.
+- 12.20 matches 12.40 byte for byte at every offset and both AV sites; only the
+  library builds differ.
+- The 8.40 AV service file came encrypted, so that profile has no AV sites. On
+  a profile like that, or on any firmware without one, the
   payload doesn't start: it decrypts the five libraries and
   `/SceSysAvControl.elf` into `/data/astrobotvr2/firmware-<version>` and says so
   in a notification, so the files can be sent over.
