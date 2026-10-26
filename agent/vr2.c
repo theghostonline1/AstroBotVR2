@@ -6,6 +6,7 @@
 
 #define VR_QUEUE_FULL ((int)0x8A72001A)
 #define VR_MODE_120HZ 0x2000full
+#define VR_MODE_90HZ 0x2000cull /* Hmd2 takes these two (EnableVrMode); its timings 81:108 */
 
 struct layer_set {
   void *layers;
@@ -192,15 +193,23 @@ static int output_init(void) {
   if (rc != 0 || gen1_upload_shader() != 0)
     return -1;
   ps5compat_allow_vr_layout();
+  int hz90 = astro_hdr.refresh_hz == 90;
   for (int tries = 0; tries < 30 && g_shared.cmd != CMD_QUIT; tries++) {
-    rc = sceHmd2ReprojectionEnableVrMode(VR_MODE_120HZ);
+    rc = sceHmd2ReprojectionEnableVrMode(hz90 ? VR_MODE_90HZ : VR_MODE_120HZ);
     if (rc == 0)
       break;
+    /* 90 Hz refused where 120 is taken: the game at 60 fps, reprojected, as it was */
+    if (hz90 && sceHmd2ReprojectionEnableVrMode(VR_MODE_120HZ) == 0) {
+      LOG("vr2: EnableVrMode at 90 Hz -> 0x%x; 120 Hz taken, the game at 60 fps", rc);
+      game_time_stock();
+      rc = 0, hz90 = 0;
+      break;
+    }
     LOG("vr2: EnableVrMode -> 0x%x, retrying", rc);
     sceKernelUsleep(2000000);
   }
   g_vh = sceVideoOutOpen(0xff, 32, 0, 0);
-  LOG("vr2: VR mode 0x%x, VR port 0x%x", rc, g_vh);
+  LOG("vr2: VR mode 0x%x at %u Hz, VR port 0x%x", rc, hz90 ? 90 : 120, g_vh);
   return g_vh < 0 ? -1 : 0;
 }
 
@@ -318,8 +327,11 @@ static int register_game_pairs(void) {
   memset(attr, 0, sizeof attr);
   sceVideoOutSetBufferAttribute2(attr, 0x8000000000000000ull, 0, w, h, 0, 0, 0);
   int rc = sceVideoOutRegisterBuffers2(g_vh, 0, 0, bufs, NPAIRS, attr, 0x10, 0);
-  int c2 = sceHmd2ReprojectionSetRenderConfig(1, 0, 0); /* half rate: 60 fps -> 120 Hz */
-  LOG("vr2: eye textures %ux%u registered -> 0x%x, half rate 0x%x", w, h, rc, c2);
+  /* half rate: 60 fps -> 120 Hz; full rate at 90 fps (framerate.txt) */
+  int full = astro_hdr.frame_pace == 1;
+  int c2 = sceHmd2ReprojectionSetRenderConfig(full ? 0 : 1, 0, 0);
+  LOG("vr2: eye textures %ux%u registered -> 0x%x, %s rate 0x%x", w, h, rc, full ? "full" : "half",
+      c2);
   return rc;
 }
 

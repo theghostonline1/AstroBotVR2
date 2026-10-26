@@ -17,6 +17,7 @@ IMP(int, sceKernelAllocateDirectMemory, (s64 start, s64 end, size_t len, size_t 
 IMP(int, sceKernelMapDirectMemory, (void **addr, size_t len, int prot, int flags, s64 phys, size_t align))
 IMP(int, sceKernelGetAppInfo, (int pid, void *info))
 IMP(int, sceKernelIsPs4Process, (void))
+IMP(int, sceKernelStat, (const char *path, void *st))
 IMP(int, sceKernelGetProsperoCompiledSdkVersion, (u32 *out))
 IMP(int, get_authinfo, (int pid, void *info))
 IMP(int, sceKernelGetAppInfoSized, (int pid, void *info, size_t size))

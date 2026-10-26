@@ -32,8 +32,10 @@ static u64 unbound_import(void) {
   return 0;
 }
 _Static_assert(offsetof(struct agent_shared, log) == 0x40, "injector reads the log at +0x40");
-_Static_assert(sizeof(struct agent_header) == 96, "injector header ABI");
+_Static_assert(sizeof(struct agent_header) == 120, "injector header ABI");
 _Static_assert(offsetof(struct agent_header, firmware) == 92, "injector firmware field ABI");
+_Static_assert(offsetof(struct agent_header, frame_pace) == 104, "injector frame pace field ABI");
+_Static_assert(offsetof(struct agent_header, scenes) == 112, "injector scenes field ABI");
 
 __attribute__((used, section(".astro_hdr"))) struct agent_header astro_hdr = {
     .magic = AGENT_MAGIC,

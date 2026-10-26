@@ -384,6 +384,7 @@ static void move_own_place(float dx, float dy, float dz) {
 #define PAD_DOWN 0x0040
 #define PAD_LEFT 0x0080
 #define PAD_L1 0x0400
+#define PAD_R1 0x0800
 #define PAD_TRIANGLE 0x1000
 #define PAD_CIRCLE 0x2000
 #define PAD_CROSS 0x4000
@@ -395,9 +396,77 @@ static struct {
   u64 options_since;
 } g_btn;
 
+/* ---- R1 swipes forward on the touchpad ----
+ * The game shoots its hook, throws its stars and opens its chests with a swipe forward on the
+ * touchpad, and the last boss wants throwing stars faster than a thumb swipes them. Each press of
+ * R1 is a swipe (AstroQuest's PadGestures, MovedFinger): a finger lands 80% of the pad's depth
+ * from its far edge, stays a moment so that the game sees where it landed, goes to 12% as fast as
+ * a brisk flick and stays there a moment too, then lifts, and is off the pad a moment before the
+ * next. R1 still reaches the game (its menus use it). Never while a real finger is on the pad.
+ * The touch is the sample's touch data (+0x34: count, then x, y, id of the first finger) in the
+ * pad's 1920x942. */
+#define SWIPE_FROM 0.80f
+#define SWIPE_TO 0.12f
+#define SWIPE_SPEED 6.0f  /* pad depths a second */
+#define SWIPE_DWELL 90000 /* us where it lands, before it moves */
+#define SWIPE_HOLD 80000  /* us at its end */
+#define SWIPE_APART 80000 /* us off the pad between two */
+static struct {
+  u32 was, swipes, doing, arrived;
+  u64 landed, moved, arrived_at, lifted;
+  float y;
+  u8 id;
+} g_swipe;
+
+static void swipe_touch(u8 *d, u32 b, u64 t) {
+  if (d[0x34]) { /* a real finger: it has the pad */
+    g_swipe.doing = g_swipe.swipes = 0;
+    g_swipe.was = b;
+    return;
+  }
+  if ((b & PAD_R1) && !(g_swipe.was & PAD_R1) && g_swipe.swipes < 2)
+    g_swipe.swipes++; /* one asked for during another comes after it */
+  g_swipe.was = b;
+  if (!g_swipe.doing) {
+    if (!g_swipe.swipes || (g_swipe.lifted && t - g_swipe.lifted < SWIPE_APART))
+      return;
+    g_swipe.swipes--;
+    g_swipe.doing = 1, g_swipe.arrived = 0;
+    g_swipe.landed = g_swipe.moved = t;
+    g_swipe.y = SWIPE_FROM;
+    g_swipe.id = (u8)((g_swipe.id + 1) & 0x7f);
+  } else if (t - g_swipe.landed >= SWIPE_DWELL) {
+    u64 passed = t > g_swipe.moved ? t - g_swipe.moved : 0;
+    float step = SWIPE_SPEED * (float)(passed > 50000 ? 50000 : passed) * 1e-6f;
+    g_swipe.moved = t;
+    if (g_swipe.y - SWIPE_TO > step) {
+      g_swipe.y -= step;
+    } else {
+      g_swipe.y = SWIPE_TO;
+      if (!g_swipe.arrived) {
+        g_swipe.arrived = 1, g_swipe.arrived_at = t;
+      } else if (t - g_swipe.arrived_at >= SWIPE_HOLD) {
+        g_swipe.doing = 0, g_swipe.lifted = t;
+        static u32 n;
+        if (n++ < 8)
+          LOG("pad: R1 swiped forward on the touchpad (%u ms)",
+              (u32)((t - g_swipe.landed) / 1000));
+        return;
+      }
+    }
+  } else {
+    g_swipe.moved = t;
+  }
+  d[0x34] = 1;
+  *(u16 *)(d + 0x3c) = 960;
+  *(u16 *)(d + 0x3e) = (u16)(g_swipe.y * 941.0f);
+  d[0x40] = g_swipe.id;
+}
+
 void vr_pad_read(u8 *d) {
   u32 b = *(u32 *)d;
   u64 now = now_us();
+  swipe_touch(d, b, now);
   if (d[0x4c]) {
     memcpy(g_pad.q, d + 0x0c, 16);
     memcpy(g_pad.w, d + 0x28, 12);

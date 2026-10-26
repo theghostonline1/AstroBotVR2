@@ -71,6 +71,14 @@ struct agent_header {
   struct agent_gcn *gcn;
   u32 ipd_um; /* written by the injector: the eye distance saved by CMD_SAVE_IPD, 0 = none */
   u32 firmware; /* injector-selected profile, formerly padding; header size is unchanged */
+  u64 game_base;  /* written by the injector: where the game's eboot is */
+  u32 frame_pace; /* written by the injector: refreshes a frame is shown for (2, or 1 for 90 fps
+                   * with the game's time step following its frames: framerate.txt) */
+  u32 refresh_hz; /* written by the injector: the headset's refresh rate, 90 or 0 for 120 (and
+                   * by vr2.c, 0 with frame_pace 2, where PS VR2 refuses its 90 Hz mode) */
+  u32 scenes;     /* written by the injector: 1 = its copies of the scene files are in
+                   * /astrobotvr2/spx (shadows.txt, lod.txt) */
+  u32 pad;
 };
 extern struct agent_header astro_hdr;
 

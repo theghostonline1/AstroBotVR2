@@ -143,6 +143,7 @@ static s32 h_sceHmdReprojectionSetOutputMinColor(float r, float g, float b) {
 }
 
 static void *vblank_thread(void *arg);
+static void raise_vblank(u32 k, int shown);
 
 static s32 h_sceHmdReprojectionSetUserEventEnd(void *eq, s32 id) {
   LOG("hmd: ReprojectionSetUserEventEnd(eq %p, id %d)", eq, id);
@@ -186,6 +187,93 @@ static void log_tsharp(const char *what, const u32 *t) {
       (t[3] >> 20) & 0x1f, t[3] >> 28, ((t[4] >> 13) & 0x3fff) + 1);
 }
 
+/* ---- the game's time step at 90 fps (framerate.txt; the payload's patch_frame_rate) ----
+ * Shown a frame for every refresh, the game draws as many as it can, and its time, counted in
+ * sixtieths of a second, would run fast. Each frame it hands over, the time its frames take is
+ * written where the game keeps its frame rate (a double), its time step (a float) and the step in
+ * microseconds (a u64), as AstroQuest's PC version does (known_title.cpp, TimeStep): the average
+ * of what frames take, and a little of what its clock is behind or ahead of real time, so that
+ * what is seen keeps in step with what is heard. Where frames come steadily every refresh of the
+ * headset (or every two or three), exactly that long, as AstroQuest snaps to the game's own
+ * sixtieth: each frame then moves the game on by the time it is seen for, not by the few tenths
+ * of a millisecond either way that measuring it gives. */
+#define STEP_NOMINAL (1.0 / 60.0)
+#define STEP_SHORTEST (1.0 / 250.0)
+#define STEP_LONGEST (1.0 / 30.0)
+#define STEP_STALL 0.25 /* a frame this long is a load or a hitch, not the pace */
+#define STEP_FOLLOW 0.15
+#define STEP_MOST_OWED 0.1
+#define STEP_REPAY 0.1
+#define GAME_FRAME_RATE 0x16688a8    /* double */
+#define GAME_FRAME_SECONDS 0x16688b0 /* float */
+#define GAME_FRAME_US 0x16688b8      /* u64 */
+static struct {
+  u64 last;
+  double average, step, owed;
+  double real, stepped; /* for the log */
+  u32 frames, held;     /* held: frames given whole refreshes */
+} g_step = {0, STEP_NOMINAL, STEP_NOMINAL, 0, 0, 0, 0, 0};
+
+static double clampd(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+static void game_time_step(u64 now) {
+  if (astro_hdr.frame_pace != 1 || !astro_hdr.game_base)
+    return;
+  if (!g_step.last) {
+    g_step.last = now;
+    return;
+  }
+  double frame = (double)(now - g_step.last) * 1e-6;
+  g_step.last = now;
+  if (frame <= STEP_STALL) {
+    g_step.real += frame, g_step.stepped += g_step.step, g_step.frames++;
+    g_step.average += (frame - g_step.average) * STEP_FOLLOW;
+    g_step.owed = clampd(g_step.owed + frame - g_step.step, -STEP_MOST_OWED, STEP_MOST_OWED);
+    g_step.step = clampd(g_step.average + g_step.owed * STEP_REPAY, STEP_SHORTEST, STEP_LONGEST);
+    /* the headset's refresh: 119.88 or 89.91 Hz (framerate.txt) */
+    double refresh = (astro_hdr.refresh_hz == 90 ? 90 : 120) / 1.001;
+    double period = 1.0 / refresh, whole = (double)(u32)(g_step.average * refresh + 0.5) * period;
+    double off = g_step.average - whole;
+    if (whole > 0 && whole <= 3 * period && (off < 0 ? -off : off) < 0.04 * period &&
+        (g_step.owed < 0 ? -g_step.owed : g_step.owed) < period / 2)
+      g_step.step = whole, g_step.owed = 0, g_step.held++;
+  }
+  u8 *g = (u8 *)astro_hdr.game_base;
+  *(volatile double *)(g + GAME_FRAME_RATE) = 1.0 / g_step.step;
+  *(volatile float *)(g + GAME_FRAME_SECONDS) = (float)g_step.step;
+  *(volatile u64 *)(g + GAME_FRAME_US) = (u64)(g_step.step * 1e6);
+}
+
+/* PS VR2 refused its 90 Hz mode (vr2.c): a frame every two refreshes at 120 Hz, the game's own
+ * sixtieth back (once more after any step a frame was already taking) */
+void game_time_stock(void) {
+  astro_hdr.refresh_hz = 0;
+  astro_hdr.frame_pace = 2;
+  for (int i = 0; i < 2; i++) {
+    u8 *g = (u8 *)astro_hdr.game_base;
+    if (g) {
+      *(volatile double *)(g + GAME_FRAME_RATE) = 60.0;
+      *(volatile float *)(g + GAME_FRAME_SECONDS) = (float)STEP_NOMINAL;
+      *(volatile u64 *)(g + GAME_FRAME_US) = 16666;
+    }
+    if (!i)
+      sceKernelUsleep(100000);
+  }
+}
+
+static void game_time_report(void) {
+  if (astro_hdr.frame_pace != 1 || !g_step.frames)
+    return;
+  LOG("hmd: a frame a refresh: frames take %u.%u ms, the time step %u.%u ms, the game ran at "
+      "%u%% of its speed (%u%% left to count sixtieths)",
+      (u32)(g_step.real / g_step.frames * 1e3), (u32)(g_step.real / g_step.frames * 1e4) % 10,
+      (u32)(g_step.step * 1e3), (u32)(g_step.step * 1e4) % 10,
+      (u32)(100.0 * g_step.stepped / g_step.real),
+      (u32)(100.0 * STEP_NOMINAL * g_step.frames / g_step.real));
+  LOG("hmd: %u%% of frames given whole refreshes", 100 * g_step.held / g_step.frames);
+  g_step.real = g_step.stepped = 0, g_step.frames = g_step.held = 0;
+}
+
 static s32 h_sceHmdReprojectionStart(const struct hmd_reprojection_param *p,
                                      const struct hmd_tracker_state *ts, s64 flip_arg,
                                      s32 option) {
@@ -196,11 +284,13 @@ static s32 h_sceHmdReprojectionStart(const struct hmd_reprojection_param *p,
     static u64 since;
     static u32 n0;
     u64 now = sceKernelGetProcessTime();
+    game_time_step(now);
     if (!since)
       since = now, n0 = n;
     else if (now - since >= 10000000) {
       u32 d = n - n0;
       LOG("hmd: the game drew %u frames in the last 10 s (%u.%u a second)", d, d / 10, d % 10);
+      game_time_report();
       since = now, n0 = n;
     }
   }
@@ -240,16 +330,24 @@ static s32 h_sceHmdReprojectionStop(void) {
 
 /* 120 Hz: the PS VR reprojection's end-of-refresh event, which the game paces on. Once PS VR2
  * shows the game, it is raised on each refresh of the headset (Hmd2 flips it every one); before
- * that, and if a refresh is late, on a clock at the headset's 119.88 Hz. A clock of its own
+ * that, and if a refresh is late, on a clock at the headset's 119.88 Hz (89.91 in its 90 Hz mode:
+ * framerate.txt). A clock of its own
  * would drift from the headset's: every few seconds a frame would come too many or too few. */
 static void *vblank_thread(void *arg) {
   (void)arg;
   u64 next_ns = now_us() * 1000, last_sync = 0;
   u32 seen = gen1_refreshes(), locked = 0, switches = 0;
   while (g_shared.cmd != 1) {
-    /* a refresh is due 8.3 ms after the last: sleep most of that, then watch for it */
-    if (locked && last_sync + 7000 > now_us())
-      sceKernelUsleep((u32)(last_sync + 7000 - now_us()));
+    /* a refresh in us: 120 Hz (119.88), or 90 (89.91) where framerate.txt says 90 (vr2.c may
+     * still go back to 120) */
+    u32 hz = astro_hdr.refresh_hz == 90 ? 90 : 120, period = 1001000 / hz;
+    /* a refresh is due a period after the last: sleep most of that, then watch for it */
+    u32 doze = period - period / 6;
+    /* the clock read once: read again, it could have passed the moment (the sleep then wrapping
+     * to 71 minutes, no refresh events, the game frozen waiting for one) */
+    u64 now0 = now_us();
+    if (locked && last_sync + doze > now0)
+      sceKernelUsleep((u32)(last_sync + doze - now0));
     u64 t0 = now_us();
     int synced = 0;
     for (u64 t = t0; t - t0 < (locked ? 6000 : 1000); t = now_us()) {
@@ -263,13 +361,13 @@ static void *vblank_thread(void *arg) {
     if (synced != (int)locked) {
       locked = synced;
       if (switches++ < 16)
-        LOG("vblank: %s", locked ? "on the headset's refreshes" : "on the clock (119.88 Hz)");
+        LOG("vblank: %s (%u Hz)", locked ? "on the headset's refreshes" : "on the clock", hz);
     }
     if (synced) {
       last_sync = now_us();
       next_ns = last_sync * 1000;
     } else {
-      next_ns += 1001000000ull / 120; /* ns */
+      next_ns += 1001000000ull / hz; /* ns */
       u64 t = now_us(), next = next_ns / 1000;
       if (next > t)
         sceKernelUsleep((u32)(next - t));
@@ -280,37 +378,53 @@ static void *vblank_thread(void *arg) {
     if (k % 7200 == 7199)
       LOG("status: %u refreshes, %u frames from the game, %u tracker reads", k + 1,
           g_vr.frames_in, g_vr.tracker_reads);
-    if (g_vr.vbl_eq) {
-      /* As the PS VR reprojection at half rate: a frame is shown for two refreshes, then the
-       * newest one the game handed over. (Reporting each frame as shown at once lets the game
-       * run a frame per refresh, 120 fps, and it counts time in frames.) */
-      static u32 shown_for;
-      u32 w = g_vr.frame_w;
-      if (++shown_for >= 2 && w && g_vr.frame[w & 3].flip_arg != g_vr.vbl_flip_arg) {
-        g_vr.vbl_flip_arg = g_vr.frame[w & 3].flip_arg;
-        shown_for = 0;
-      }
-      u32 lo, hi;
-      __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-      g_vr.vbl_tsc = ((u64)hi << 32) | lo;
-      g_vr.vbl_time = now_us();
-      g_vr.vbl_count++;
-      sceKernelTriggerUserEvent(g_vr.vbl_eq, VBL_USER_ID, 0);
-    }
-    if (g_vr.end_eq) {
-      int rc = sceKernelTriggerUserEvent(g_vr.end_eq, g_vr.end_id, 0);
-      if (rc != 0) {
-        /* The real library adds the user event to the game's queue itself. */
-        int a = sceKernelAddUserEvent(g_vr.end_eq, g_vr.end_id);
-        int rc2 = sceKernelTriggerUserEvent(g_vr.end_eq, g_vr.end_id, 0);
-        static u32 n;
-        LOG_FIRST(n, 4, "vblank: trigger -> 0x%x, AddUserEvent -> 0x%x, trigger -> 0x%x", rc, a, rc2);
-      } else if (k < 2) {
-        LOG("vblank: trigger ok");
-      }
+    u64 at = now_us();
+    raise_vblank(k, 1);
+    /* The game goes on to its next frame after two refreshes of its PS VR. At 90 fps
+     * (framerate.txt) its PS VR refreshes twice for each of the headset's, as AstroQuest's
+     * emulated headset does at a pace of one (videoout/driver.cpp): the second half way. */
+    if (astro_hdr.frame_pace == 1) {
+      u64 half = at + period / 2, t = now_us();
+      if (half > t)
+        sceKernelUsleep((u32)(half - t));
+      raise_vblank(k, 0);
     }
   }
   return 0;
+}
+
+/* a refresh of the game's PS VR; `shown`: one of the headset's, where the newest frame is shown */
+static void raise_vblank(u32 k, int shown) {
+  if (g_vr.vbl_eq) {
+    /* As the PS VR reprojection at half rate: a frame is shown for two refreshes, then the
+     * newest one the game handed over; at 90 fps for one of the headset's. */
+    static u32 shown_for;
+    u32 w = g_vr.frame_w;
+    u32 pace = astro_hdr.frame_pace == 1 ? 1 : 2; /* 1: 90 fps (framerate.txt) */
+    if (shown && ++shown_for >= pace && w &&
+        g_vr.frame[w & 3].flip_arg != g_vr.vbl_flip_arg) {
+      g_vr.vbl_flip_arg = g_vr.frame[w & 3].flip_arg;
+      shown_for = 0;
+    }
+    u32 lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    g_vr.vbl_tsc = ((u64)hi << 32) | lo;
+    g_vr.vbl_time = now_us();
+    g_vr.vbl_count++;
+    sceKernelTriggerUserEvent(g_vr.vbl_eq, VBL_USER_ID, 0);
+  }
+  if (g_vr.end_eq) {
+    int rc = sceKernelTriggerUserEvent(g_vr.end_eq, g_vr.end_id, 0);
+    if (rc != 0) {
+      /* The real library adds the user event to the game's queue itself. */
+      int a = sceKernelAddUserEvent(g_vr.end_eq, g_vr.end_id);
+      int rc2 = sceKernelTriggerUserEvent(g_vr.end_eq, g_vr.end_id, 0);
+      static u32 n;
+      LOG_FIRST(n, 4, "vblank: trigger -> 0x%x, AddUserEvent -> 0x%x, trigger -> 0x%x", rc, a, rc2);
+    } else if (k < 2 && shown) {
+      LOG("vblank: trigger ok");
+    }
+  }
 }
 
 /* ---------------------------------------------------------------- main port at 120 Hz */
@@ -1090,6 +1204,53 @@ PASS(sceSocialScreenInitializeSeparateModeParameter, 1)
 PASS(sceSocialScreenConfigureSeparateMode, 1)
 PASS(sceSocialScreenOpenSeparateMode, 0)
 PASS(sceSocialScreenCloseSeparateMode, 1)
+
+/* ---------------------------------------------------------------- scene files */
+/* With shadows.txt, shadowdistance.txt or lod.txt the payload has copied the game's scene
+ * parameter files (data/multi_platformer/spx) with those values changed, to where
+ * the libraries are mounted (/astrobotvr2/spx), and keeps that mounted while the game runs. The
+ * game reads its data through Fios2: its opening or looking for one of its own scene files opens
+ * the copy, where there is one. A Fios open goes on after the call returns, so the path it is
+ * given lasts: one of a ring of them, each kept until 32 more have been made. */
+#define SPX_IN "multi_platformer/spx/"
+
+static const char *scene_copy(const char *path) {
+  static char ring[32][192];
+  static u32 next;
+  if (!astro_hdr.scenes || !path)
+    return path;
+  for (const char *p = path; *p; p++) {
+    const char *a = p, *b = SPX_IN;
+    while (*b && *a == *b)
+      a++, b++;
+    if (*b)
+      continue;
+    char *buf = ring[__atomic_fetch_add(&next, 1, __ATOMIC_RELAXED) % 32];
+    agent_snprintf(buf, sizeof ring[0], "/astrobotvr2/spx/%s", a);
+    u8 st[256]; /* the game's own where there's no copy */
+    static u32 n, missing;
+    if (sceKernelStat(buf, st) != 0) {
+      LOG_FIRST(missing, 4, "scenes: no %s, the game's own", buf);
+      return path;
+    }
+    LOG_FIRST(n, 6, "scenes: %s -> %s", path, buf);
+    return buf;
+  }
+  return path;
+}
+
+/* SceFiosOp sceFiosFHOpenWithMode(attr, SceFiosFH *, path, const SceFiosOpenParams *, mode) */
+static s32 h_sceFiosFHOpenWithMode(const void *attr, void *fh, const char *path, const void *open,
+                                   s32 mode) {
+  return CALL_ORIG(s32(*)(const void *, void *, const char *, const void *, s32),
+                   sceFiosFHOpenWithMode, attr, fh, scene_copy(path), open, mode);
+}
+
+/* bool sceFiosFileExistsSync(attr, path) */
+static u8 h_sceFiosFileExistsSync(const void *attr, const char *path) {
+  return CALL_ORIG(u8(*)(const void *, const char *), sceFiosFileExistsSync, attr,
+                   scene_copy(path));
+}
 
 /* ---------------------------------------------------------------- table */
 #define H(name) {HNID_##name, (void *)h_##name, &orig_##name, 0},

@@ -72,3 +72,6 @@ sceAvPlayerStop
 sceAvPlayerClose
 sceAvPlayerGetVideoDataEx
 sceVideoOutAddFlipEvent
+# the scene files: the payload's copies where it made them (shadows.txt, lod.txt)
+sceFiosFHOpenWithMode
+sceFiosFileExistsSync

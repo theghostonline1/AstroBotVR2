@@ -7,9 +7,9 @@ on a jailbroken PS5.
 
 The game itself is not modified. A payload hooks the running PS4 game, answers
 its PS VR calls, and sends the frames it renders to PS VR2 through the PS5's
-own VR system libraries, with full head tracking. The game renders at 60 fps
-and the headset reprojects it to 120 Hz, the same way the original ran on
-PS VR.
+own VR system libraries, with full head tracking. The game runs at 90 fps
+with PS VR2 at 90 Hz, a new frame for every refresh of the headset (or, if you
+prefer, at 60 fps reprojected to 120 Hz, the way the original ran on PS VR).
 
 > Homebrew. Not affiliated with or endorsed by Sony. You need your own copy of
 > the game; nothing from it is included here.
@@ -21,8 +21,9 @@ the controller.
 
 - Head tracking (rotation and position) from the PS VR2's own tracking,
   including how fast your head moves, so headbutts land
-- 60 fps from the game, reprojected to 120 Hz in the headset, in step with
-  the headset's own refresh
+- 90 fps: PS VR2 in its 90 Hz mode and a new frame from the game for every
+  refresh, with the game's clock following its frames so it runs at its
+  proper speed (see Frame rate)
 - The TV shows what the headset shows, like PS VR did
 - Sound only goes to the headset's earphones, so the TV stays quiet like it
   does with PS VR2 games
@@ -100,6 +101,10 @@ PS VR, the rest comes from AstroQuest):
   look become the centre, and the controller counts as pointing straight
   ahead again.
 - **First press of X**: takes your seat where you are (you've settled by then).
+- **R1**: a swipe forward on the touchpad, once a press: shoots the hook,
+  throws the stars (the last boss wants them faster than a thumb swipes) and
+  opens the chests. R1 still reaches the game, and a finger on the touchpad
+  works as before.
 
 With **L1 held** (the game doesn't use L1 while you play), these don't reach
 the game:
@@ -178,19 +183,66 @@ are 2000x2040, so the picture was stretched to fill them. Now the game draws at
 1440x1536) grows by the same factor, the pictures it hands to the headset with
 the largest, and the memory they take with them (its render-target pools and
 the graphics memory they come from). The game then draws everything at that
-size itself: a sharper picture, not an enlarged one. 60 fps held on a 12.40
-console at 2000; where a scene is heavier, the game steps down a size as it
-always did.
+size itself: a sharper picture, not an enlarged one. 60 and 90 fps held on a
+12.40 console at 2000; where a scene is heavier, the game steps down a size as
+it always did.
 
 To pick another size, put its width in `/data/astrobotvr2/resolution.txt`: from
-1441 to 2880 (the height follows), or `off` for the game's own 1440x1536. It is
+1441 to 2000 (the height follows), or `off` for the game's own 1440x1536. It is
 read each time the game starts, so no need to send the payload again. It only
 takes effect when the game is started after the payload: sent with the game
 already open, the game keeps its own sizes until it is started again.
 
+2000 is also the most it takes: the game's graphics memory has to fit beside
+PS VR2's, and at 2400 the game went down as it started.
+
 Where the game keeps its sizes and its render-target memory, and how much
 memory a size takes, come from AstroQuest's PC version, which does the same in
 its emulator.
+
+## Frame rate
+
+The game draws a frame every two refreshes of its PS VR and counts its time in
+sixtieths of a second. On PS5 a frame takes it about 11 ms, which fits a 90 Hz
+refresh (11.1 ms) but not a 120 Hz one (8.3 ms). So PS VR2 is put in its 90 Hz
+mode, the game is given a frame for every refresh, and each frame its time
+step is set to how long its frames take on screen, so it runs at its proper
+speed rather than half as fast again. Two of the game's own routines (its
+physics step and the soccer robots' frame counting) are adjusted the way
+AstroQuest's PC version does, so they behave as they do at 60.
+
+A 12.40 console held 90 fps (900 frames every 10 s) at 2000x2136. At 120 Hz the
+game only manages about 82 fps, frames shown for one refresh or two, which
+judders, so 120 is not offered.
+
+Put `60` in `/data/astrobotvr2/framerate.txt` for the game's own 60 fps,
+reprojected to 120 Hz as before. Like the resolution, it is read when the game
+starts. If a console's PS VR2 refuses the 90 Hz mode, the game goes back to 60
+by itself and the log says so.
+
+## Shadows and detail (optional, off by default)
+
+The game's scene files (`data/multi_platformer/spx`) set how sharp the sun's
+shadows are and when models change to their simpler forms. With any of these
+files, the payload gives the game copies of its scene files with those values
+changed (the game's own files are not touched). They are read when the game
+starts.
+
+- `/data/astrobotvr2/shadows.txt`: `4096` (or `3072`) for sharper sun
+  shadows, the ones platforms and objects cast; the game uses 2048. The game
+  only accepts its own three sizes there, so the payload also changes that
+  list in the game. It takes 48 MB more graphics memory for 4096 (80 MB for
+  3072) and held 90 fps. The difference is there side by side but subtle in
+  play.
+- `/data/astrobotvr2/shadowdistance.txt`: how far sun shadows reach, in metres
+  (3 to 20; the game's is 10). The shadow map is spread over that distance, so
+  less is sharper close to you: 6 with 4096 is about three times as sharp as
+  the game's, but shadows end 6 m away.
+- `/data/astrobotvr2/lod.txt`: a factor for the distances at which models
+  change to their simpler forms (15, 20 and 25 m for the headset; 0.1 to 4,
+  for example `2` for 30, 40 and 50 m). Subtle too: the levels are compact,
+  and a model 20 m away is small in the headset. (A value below 1, like `0.1`,
+  makes it easy to see: models turn simple a few metres away.)
 
 ## How it works
 
@@ -207,7 +259,8 @@ The long version is in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 - [AstroQuest](https://github.com/bigmak94/AstroQuest) by bigmak94, the PC and
   Quest port. Its research on the game (the PS VR calls it makes, the build
   check, how to seat the player and place the controller, where its scene
-  sizes and render-target memory are) made this a lot faster.
+  sizes and render-target memory are, its frame rate and time step, the
+  R1 swipe and the scene files) made this a lot faster.
 - [shadPS4](https://github.com/shadps4-emu/shadPS4), for the PS VR structure
   layouts.
 - John Törnblom, for the [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk),

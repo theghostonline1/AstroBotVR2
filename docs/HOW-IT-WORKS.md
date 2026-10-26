@@ -242,8 +242,8 @@ its two eye textures (the game renders into three fixed pairs, registered
 once as the VR port's buffers), the pose it was rendered for, its field of
 view and the part of the texture it covers (all of it: the game draws its
 scene at a size that follows the GPU load, then copies it into the 1440x1536
-eye pictures). Hmd2 reprojects it to the latest head pose at 120 Hz, showing
-each frame twice.
+eye pictures). Hmd2 reprojects it to the latest head pose: at 90 Hz each frame
+once, at 120 Hz (`framerate.txt` saying `60`) each frame twice.
 
 **Pacing.** On PS VR the game timed itself on 120 Hz vblank events from its
 main video output, which the PS VR reprojection flipped. On a PS5 that
@@ -254,6 +254,21 @@ Hmd2 is up the event follows the headset's own refreshes (each flip Hmd2
 makes), so the game runs at exactly half the headset's 119.88 Hz. A clock
 of its own at 120 Hz drifted from the headset, which dropped a frame every
 several seconds.
+
+**90 fps.** The game goes on to its next frame after two of those events. At
+90 fps (the default; `framerate.txt` says `60` for the above) Hmd2 is put in
+its 90 Hz mode (`sceHmd2ReprojectionEnableVrMode` takes two modes, `0x2000f`
+for 120 Hz and `0x2000c` for 90), its render config at full rate, and the
+event is raised twice each refresh, the second half way, so the game draws a
+frame for every refresh. Its time, counted in sixtieths, would then run half
+as fast again: each frame the agent writes the time its frames take where the
+game keeps its frame rate, time step and step in microseconds (`0x16688a8`,
+`0x16688b0`, `0x16688b8` from its image base), exactly one refresh where frames
+come steadily, as AstroQuest's PC version does. The payload also patches the
+game's physics step (its bodies are stepped with the time step they were sent
+with) and the soccer robots' frame counting (in the console's sixtieths), both
+as AstroQuest found them. If Hmd2 refuses the 90 Hz mode and takes the 120 Hz
+one, the agent goes back to 60 fps and the game's own sixtieth.
 
 ## 7. The TV
 

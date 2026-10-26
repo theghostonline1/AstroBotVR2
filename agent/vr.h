@@ -78,5 +78,6 @@ int vr2_head_pose(u64 time, float pos[3], float quat[4]);
 int hand_palm(int hand, float pos[3]); /* hand.c: 0 left, 1 right; VrTracker2 space; 1 = seen */
 void agent_tick(void);
 void vr2_start(void);
+void game_time_stock(void); /* hooks.c: PS VR2 refused 90 Hz, the game back at 60 fps */
 /* Bump to make a hot-swapped agent run the PS VR2 bring-up again in the same game. */
 #define VR2_BUILD 11

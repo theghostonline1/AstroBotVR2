@@ -74,6 +74,8 @@ struct a_header {
   uint64_t unbound_stub;
   uint64_t gcn; /* struct agent_gcn: the GCN reprojection shader goes here */
   uint32_t ipd_um, firmware;
+  uint64_t game_base;
+  uint32_t frame_pace, refresh_hz, scenes, pad4;
 };
 struct a_shared_head {
   uint64_t log_wpos;
@@ -81,8 +83,10 @@ struct a_shared_head {
   uint64_t cmd_arg[4];
   uint32_t cmd_ack, repatch;
 };
-_Static_assert(sizeof(struct a_header) == 96, "agent header ABI");
+_Static_assert(sizeof(struct a_header) == 120, "agent header ABI");
 _Static_assert(offsetof(struct a_header, firmware) == 92, "agent firmware field ABI");
+_Static_assert(offsetof(struct a_header, frame_pace) == 104, "agent frame pace field ABI");
+_Static_assert(offsetof(struct a_header, scenes) == 112, "agent scenes field ABI");
 
 static uint64_t g_base;    /* agent base in the game */
 static uint8_t *g_mirror;  /* local copy of the agent image */
@@ -449,6 +453,8 @@ static int load_agent(pid_t pid) {
     return -1;
   }
   hdr->firmware = g_fw->version;
+  hdr->game_base = eboot_mapbase(pid);
+  hdr->frame_pace = 2; /* 90 fps only once its patches are in, at the entry point */
   say("agent: %d relocations, header at +0x%lx, %u imports", nrel, (long)hdr_va, hdr->nimports);
   FILE *ipd = fopen(OUT_DIR "/ipd", "r");
   if (ipd) {
@@ -830,9 +836,17 @@ static pid_t find_astro(pid_t skip) {
     if (structsize <= 0)
       break;
     p += structsize;
-    uint8_t code[9];
+    uint8_t code[9], info[0x80];
     if (pid == skip || strcmp(name, "eboot.bin") != 0)
       continue;
+    /* Every app is an eboot.bin. Its title, from the system, before any walk through its record
+     * in the kernel: a process that is starting or ending has records being made or freed, and
+     * reading those can bring the whole console down. */
+    memset(info, 0, sizeof info);
+    if (sceKernelGetAppInfo(pid, info) != 0 || memcmp(info + 0x10, "CUSA12392", 9) != 0) {
+      check_other_astro(pid);
+      continue;
+    }
     uint64_t base = eboot_mapbase(pid);
     if (base && kernel_proc_copyout(pid, base + 0xc48320, code, sizeof code) == 0 &&
         memcmp(code, k_recentre_100, sizeof code) == 0)
@@ -1329,7 +1343,10 @@ static uint64_t eboot_entry(pid_t pid) {
  * the game is stopped at its entry point, before it makes a render target, and only if every place
  * holds what the stock build has there. */
 #define RES_DEFAULT_WIDTH 2000
-#define RES_MAX_WIDTH 2880 /* what the game's spare memory on PS5 takes (4x the pixels) */
+/* The most the game's memory takes with PS VR2's beside it: with a graphics heap of 1295 MB
+ * (2000) and 1375 MB (80 MB more render targets) it ran, with 1487 MB (192 MB more) it went down
+ * as a level came up, and with 1661 MB (2400) at the start. */
+#define RES_MAX_WIDTH 2000
 static const uint32_t k_res_sizes[7][2] = {{640, 360},  {1280, 720}, {1920, 1080}, {816, 870},
                                            {960, 1080}, {1200, 1280}, {1440, 1536}};
 #define RES_WIDTHS 0x12da900   /* u32 [7] */
@@ -1357,7 +1374,7 @@ struct res_change {
 static uint32_t res_eighths(double v) { return (uint32_t)(v / 8.0 + 0.5) * 8; }
 
 /* every place the sizes are kept, with the stock build's value and the one for `factor` */
-static int res_changes(double factor, struct res_change *c, uint64_t *pools) {
+static int res_changes(double factor, uint64_t more, struct res_change *c, uint64_t *pools) {
   const uint64_t MB = 1ull << 20;
   int n = 0;
   uint32_t now[7][2];
@@ -1376,7 +1393,7 @@ static int res_changes(double factor, struct res_change *c, uint64_t *pools) {
     c[n++] = (struct res_change){k_res_eye[i], 4, k_res_sizes[6][i % 2], now[6][i % 2]};
   /* what they take grows with their pixels, and some room besides */
   double px = factor * factor;
-  uint64_t tp = ((uint64_t)(RES_TARGET_POOL * px * 1.1) + MB - 1) / MB * MB;
+  uint64_t tp = ((uint64_t)(RES_TARGET_POOL * px * 1.1) + more + MB - 1) / MB * MB;
   uint64_t sp = ((uint64_t)(RES_SMALL_POOL * px * 1.1) + MB - 1) / MB * MB;
   uint64_t heap = RES_HEAP_SIZE + (tp - RES_TARGET_POOL) + (sp - RES_SMALL_POOL) +
                   (uint64_t)(200.0 * MB * (px - 1.0));
@@ -1391,7 +1408,8 @@ static int res_changes(double factor, struct res_change *c, uint64_t *pools) {
   return n;
 }
 
-static void patch_resolution(pid_t pid) {
+/* `more`: bytes the targets' pool (and the heap) take besides: larger shadow maps */
+static void patch_resolution(pid_t pid, uint64_t more) {
   unsigned w = RES_DEFAULT_WIDTH;
   FILE *f = fopen(OUT_DIR "/resolution.txt", "r");
   if (f) {
@@ -1420,7 +1438,7 @@ static void patch_resolution(pid_t pid) {
     return;
   struct res_change c[48];
   uint64_t got[7];
-  int n = res_changes(w / 1440.0, c, got);
+  int n = res_changes(w / 1440.0, more, c, got);
   for (int i = 0; i < n; i++) {
     uint64_t cur = 0;
     if (kernel_proc_copyout(pid, base + c[i].at, &cur, c[i].bytes) != 0 || cur != c[i].was) {
@@ -1436,6 +1454,315 @@ static void patch_resolution(pid_t pid) {
       (unsigned long)got[3], (unsigned long)got[4], (unsigned long)got[5], (unsigned long)got[6],
       (unsigned long)(got[0] >> 20), (unsigned long)(got[1] >> 20),
       (unsigned long)(got[2] >> 20));
+}
+
+/* ---- 90 fps (framerate.txt) ----
+ * The game draws a frame every two refreshes of its PS VR (60 fps, which the headset reprojects to
+ * 120 Hz) and counts its time in sixtieths of a second. On PS5 its frames take about 11 ms: PS VR2
+ * is put in its 90 Hz mode and each frame shown for one refresh (agent: vr2.c, hooks.c), so it
+ * draws one for every refresh, and its time step follows what its frames take (agent: hooks.c),
+ * as AstroQuest's PC version has it (bigmak94: known_title_builds.h, known_title.cpp,
+ * "fps=full"). (At 120 Hz it managed about 82 fps, its frames shown for one refresh or two:
+ * uneven.) Two changes of the game's then keep it as on the console, both as AstroQuest found them
+ * in 1.00, and both doing exactly what the console does at 60 fps:
+ *  - its physics take each step with the time step its bodies were sent with, and write the new
+ *    one down after (the function that has the physics library take a step wrote it first, so a
+ *    platform sent somewhere with one step was moved with the next one: collisions short of or
+ *    beyond where they are drawn);
+ *  - its soccer robots count their frames in the console's sixtieths (a constant of the game's)
+ *    rather than with the time step (with a shorter one they change state before their animation
+ *    ends, and the game's own check of that stops it).
+ * Written at the entry point with the other changes, each place checked for the stock bytes; the
+ * agent is told the pace only then (its header). OUT_DIR/framerate.txt saying "60" leaves the
+ * game as it is. */
+#define FPS_DEFAULT 90
+static const struct {
+  uint32_t at;
+  uint64_t was, now;
+} k_fps_changes[] = {
+    /* the physics step (0xc2dea0): mov rdi, [rdi+0x20]; vmovss [rdi+0x2760], xmm0; jmp <step>
+     * becomes mov rdi, [rdi+0x20]; vmovd eax, xmm0; push rax; push rdi; push rdi; call <step>;
+     * pop rdi; pop rdi; pop rax; mov [rdi+0x2760], eax; ret */
+    {0xc2dea0, 0x8711fac5207f8b48ull, 0xc07ef9c5207f8b48ull},
+    {0xc2dea8, 0x0449bfe900002760ull, 0x000449c0e8575750ull},
+    {0xc2deb0, 0x9090909090909000ull, 0x0027608789585f5full},
+    {0xc2deb8, 0x9090909090909090ull, 0x909090909090c300ull},
+    /* the soccer robots: the step from [rbp-0x2598] becomes the 1/60 at 0x10d1694 */
+    {0x843133, 0xffffda688510fac5ull, 0x0088e5590510fac5ull},
+    {0x8432d0, 0xffffda689559eac5ull, 0x0088e3bc1559eac5ull},
+    {0x8438ea, 0xffffda688510fac5ull, 0x0088dda20510fac5ull},
+    {0x8439d1, 0xffffda689559eac5ull, 0x0088dcbb1559eac5ull},
+    {0x843a01, 0xffffda689559cac5ull, 0x0088dc8b1559cac5ull},
+    {0x843a2b, 0xffffda689559eac5ull, 0x0088dc611559eac5ull},
+};
+#define FPS_NCHANGES (sizeof k_fps_changes / sizeof k_fps_changes[0])
+
+static void patch_frame_rate(pid_t pid) {
+  char line[32] = {0};
+  int fps = FPS_DEFAULT;
+  FILE *f = fopen(OUT_DIR "/framerate.txt", "r");
+  if (f) {
+    if (fgets(line, sizeof line, f))
+      fps = atoi(line);
+    fclose(f);
+  }
+  if (fps == 60) {
+    say("frame rate: 60 fps, reprojected to 120 Hz (framerate.txt)");
+    return;
+  }
+  if (fps != 90) {
+    say("frame rate: framerate.txt is not 60 or 90; using %d", FPS_DEFAULT);
+    fps = FPS_DEFAULT;
+  }
+  uint64_t base = eboot_mapbase(pid);
+  if (!base || !g_base)
+    return;
+  for (unsigned i = 0; i < FPS_NCHANGES; i++) {
+    uint64_t cur = 0;
+    if (kernel_proc_copyout(pid, base + k_fps_changes[i].at, &cur, 8) != 0 ||
+        cur != k_fps_changes[i].was) {
+      say("frame rate: 0x%x holds 0x%lx, not the stock build's: 60 fps", k_fps_changes[i].at,
+          (unsigned long)cur);
+      return;
+    }
+  }
+  for (unsigned i = 0; i < FPS_NCHANGES; i++)
+    kernel_proc_copyin(pid, &k_fps_changes[i].now, base + k_fps_changes[i].at, 8);
+  uint32_t pace[2] = {1, 90}; /* frame_pace, refresh_hz */
+  kernel_proc_copyin(pid, pace, g_base + g_hdroff + offsetof(struct a_header, frame_pace), 8);
+  say("frame rate: a frame for every refresh of PS VR2 at 90 Hz (up to 90 fps), the game's time "
+      "step following its frames");
+}
+
+/* ---- sharper shadows, more distant detail (shadows.txt, lod.txt) ----
+ * What a scene draws is set by the game's scene parameter files (XML, the .spx files in
+ * data/multi_platformer/spx), which it reads as it starts: default_hmd.spx for every scene drawn
+ * for the headset, the others for what a level changes of it. Among them (AstroQuest, bigmak94:
+ * known_title_scenes.h) the distances at which models change to coarser forms (<Distance0> to
+ * <Distance2>, 15, 20 and 25 m for the headset; beyond <Distance3> nothing is drawn). With
+ * OUT_DIR/lod.txt giving a factor (1.5: the first three distances half as far again, the last
+ * staying the game's; 0.1 to 4), the game's files are copied to OUT_DIR/libs/spx with those
+ * distances changed, the libraries' mount (/astrobotvr2 in the game's sandbox) is kept while the
+ * game runs, and the agent opens the copies when the game opens one of its own (hooks.c:
+ * scene_copy). Nothing is mounted inside the game's own folders, and its files are not changed.
+ *
+ * The same files give the size of the sun's shadow maps (<DirShadowMapSize>: 2048 for the headset,
+ * 1536 or 1024 in some scenes), but the game takes only "2048", "1536" and "1024" there: it makes
+ * that setting a list of three (0x241cba), each a text and the size it stands for, and a file with
+ * any other size keeps the game's. With OUT_DIR/shadows.txt saying "3072" or "4096", the list's
+ * last two entries are changed at the entry point (k_shadow_lists) and every scene's size in the
+ * copies goes up with them: 1024 -> 1536, 1536 -> 2048, 2048 -> 3072 for 3072; 1024 -> 2048,
+ * 1536 -> 3072, 2048 -> 4096 for 4096. The render targets' pool and the heap get room for the
+ * larger maps (the game's own count of them isn't known): four of 3072 (80 MB; a heap of 1375 MB
+ * at 2000 is one the game took), one of 4096 (48 MB; the pool, grown for the eyes by their pixels
+ * and a tenth more, has room besides; a heap of 1487 MB brought the game down). How far the sun's shadows reach
+ * (<DirShadowFar>, 10 m for the headset) is what a map is spread over: OUT_DIR/shadowdistance.txt
+ * giving metres (3 to 20; 6: shadows end 6 m away, each map's texels on 0.6 of the ground, finer)
+ * scales every scene's reach by that over 10 (a reach of 0, no limit to the game, stays). */
+#define SPX_DIR "/data/multi_platformer/spx"
+#define SPX_GAME "/mnt/sandbox/pfsmnt/CUSA12392-app0" SPX_DIR
+#define SPX_OUT OUT_DIR "/libs/spx"
+#define SPX_FAR_HMD 10.0 /* the headset's shadow reach (default_hmd.spx), m */
+#define SPX_FAR_MIN 3.0
+#define SPX_FAR_MAX 20.0
+#define SPX_LOD_MIN 0.1 /* below 1 makes the change easy to see */
+#define SPX_LOD_MAX 4.0
+/* The list's second and third entries: the size each stands for (mov esi, size) and its text. */
+static const uint32_t k_shadow_at[4] = {0x241d2c, 0x241d45, 0x110e66a, 0x110e66f};
+static const uint32_t k_shadow_was[4] = {0x600, 0x400, 0x36333531, 0x34323031}; /* "1536" "1024" */
+static const struct {
+  uint32_t size, maps, now[4];
+} k_shadow_lists[] = {
+    {3072, 4, {0xc00, 0x600, 0x32373033, 0x36333531}},  /* "3072" "1536" */
+    {4096, 1, {0x1000, 0xc00, 0x36393034, 0x32373033}}, /* "4096" "3072" */
+};
+static int g_spx_mounted; /* the libraries' mount is kept for the copies */
+static unsigned g_spx_files, g_spx_changed;
+
+static double clampd(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+static double read_setting(const char *name) {
+  char path[96], line[32] = {0};
+  snprintf(path, sizeof path, OUT_DIR "/%s", name);
+  FILE *f = fopen(path, "r");
+  if (!f)
+    return 0;
+  if (!fgets(line, sizeof line, f))
+    line[0] = 0;
+  fclose(f);
+  return strtod(line, NULL);
+}
+
+/* `in` with each of the first three distances times `lod` (1: left as they are), with
+ * `shadows` (3072 or 4096) each shadow map size to go with it, and each shadow reach times `far`;
+ * `out` has room for twice `len` */
+static size_t spx_adjust(const char *in, size_t len, char *out, double lod, int shadows,
+                         double far) {
+  static const char *const tags[] = {"<DirShadowMapSize>", "<Distance0>", "<Distance1>",
+                                     "<Distance2>", "<DirShadowFar>"};
+  size_t o = 0;
+  for (size_t i = 0; i < len;) {
+    int k = -1;
+    for (int t = 0; in[i] == '<' && t < 5 && k < 0; t++)
+      if (len - i > strlen(tags[t]) && !memcmp(in + i, tags[t], strlen(tags[t])))
+        k = t;
+    if (k < 0 || (k == 0 ? !shadows : k == 4 ? far == 1.0 : lod == 1.0)) {
+      out[o++] = in[i++];
+      continue;
+    }
+    size_t tl = strlen(tags[k]), j = i + tl;
+    memcpy(out + o, in + i, tl);
+    o += tl, i = j;
+    while (j < len && in[j] != '<')
+      j++;
+    char num[32] = {0}, *e;
+    memcpy(num, in + i, j - i < sizeof num - 1 ? j - i : sizeof num - 1);
+    double v = strtod(num, &e);
+    /* the game's three sizes, and what each becomes */
+    int at = v == 2048 ? 0 : v == 1536 ? 1 : v == 1024 ? 2 : -1;
+    static const unsigned to3072[3] = {3072, 2048, 1536}, to4096[3] = {4096, 3072, 2048};
+    unsigned up = at < 0 ? 0 : shadows == 3072 ? to3072[at] : to4096[at];
+    if (e == num || v <= 0 || v > 1e6 || j - i >= sizeof num || (k == 0 && !up)) {
+      memcpy(out + o, in + i, j - i);
+      o += j - i;
+    } else if (k == 0) {
+      o += sprintf(out + o, "%u", up);
+      g_spx_changed++;
+    } else {
+      o += sprintf(out + o, "%.3f", v * (k == 4 ? far : lod));
+      g_spx_changed++;
+    }
+    i = j;
+  }
+  return o;
+}
+
+static int spx_copy(const char *from, const char *to, double lod, int shadows, double far,
+                    int depth) {
+  DIR *d = opendir(from);
+  if (!d) {
+    say("scenes: %s: errno %d", from, errno);
+    return -1;
+  }
+  if (mkdir(to, 0777) != 0 && errno != EEXIST) {
+    say("scenes: mkdir %s: errno %d", to, errno);
+    closedir(d);
+    return -1;
+  }
+  int r = 0;
+  struct dirent *e;
+  while (r == 0 && (e = readdir(d)) != NULL) {
+    char src[256], dst[256];
+    struct stat st;
+    if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+      continue;
+    snprintf(src, sizeof src, "%s/%s", from, e->d_name);
+    snprintf(dst, sizeof dst, "%s/%s", to, e->d_name);
+    if (stat(src, &st) != 0)
+      continue;
+    if (S_ISDIR(st.st_mode)) {
+      r = depth < 4 ? spx_copy(src, dst, lod, shadows, far, depth + 1) : -1;
+      continue;
+    }
+    if (!S_ISREG(st.st_mode))
+      continue;
+    size_t len = (size_t)st.st_size, n = strlen(e->d_name);
+    char *in = malloc(len + 1), *out = malloc(2 * len + 64);
+    FILE *f = fopen(src, "rb");
+    if (!in || !out || !f || fread(in, 1, len, f) != len) {
+      say("scenes: reading %s failed", src);
+      r = -1;
+    } else {
+      size_t olen = len;
+      if (n > 4 && !strcmp(e->d_name + n - 4, ".spx"))
+        olen = spx_adjust(in, len, out, lod, shadows, far);
+      else
+        memcpy(out, in, len);
+      FILE *g = fopen(dst, "wb");
+      if (!g || fwrite(out, 1, olen, g) != olen) {
+        say("scenes: writing %s failed: errno %d", dst, errno);
+        r = -1;
+      }
+      if (g)
+        fclose(g);
+      g_spx_files++;
+    }
+    if (f)
+      fclose(f);
+    free(in);
+    free(out);
+  }
+  closedir(d);
+  return r;
+}
+
+/* the shadow size list a step up, where every place holds the stock build's (1: done) */
+static int patch_shadow_list(pid_t pid, unsigned list) {
+  uint64_t base = eboot_mapbase(pid);
+  if (!base)
+    return 0;
+  for (unsigned i = 0; i < 4; i++) {
+    uint32_t cur = 0;
+    if (kernel_proc_copyout(pid, base + k_shadow_at[i], &cur, 4) != 0 || cur != k_shadow_was[i]) {
+      say("scenes: 0x%x holds 0x%x, not the stock build's: the game's own shadows",
+          k_shadow_at[i], cur);
+      return 0;
+    }
+  }
+  for (unsigned i = 0; i < 4; i++)
+    kernel_proc_copyin(pid, &k_shadow_lists[list].now[i], base + k_shadow_at[i], 4);
+  return 1;
+}
+
+/* the room the larger shadow maps take in the render targets' pool (0: none) */
+static uint64_t patch_scenes(pid_t pid) {
+  double lod = read_setting("lod.txt");
+  lod = lod > 0 ? clampd(lod, SPX_LOD_MIN, SPX_LOD_MAX) : 1.0;
+  int shadows = (int)read_setting("shadows.txt"), list = -1;
+  for (unsigned i = 0; i < sizeof k_shadow_lists / sizeof k_shadow_lists[0]; i++)
+    if ((unsigned)shadows == k_shadow_lists[i].size)
+      list = (int)i;
+  if (list < 0)
+    shadows = 0;
+  double reach = read_setting("shadowdistance.txt");
+  double far = reach > 0 ? clampd(reach, SPX_FAR_MIN, SPX_FAR_MAX) / SPX_FAR_HMD : 1.0;
+  if (lod == 1.0 && !shadows && far == 1.0) {
+    say("scenes: the game's own shadows and detail distances");
+    return 0;
+  }
+  /* the copies' larger sizes only mean something to a list that has them */
+  if (list >= 0 && !patch_shadow_list(pid, (unsigned)list))
+    shadows = 0, list = -1;
+  time_t t0 = time(NULL);
+  g_spx_files = g_spx_changed = 0;
+  if (spx_copy(SPX_GAME, SPX_OUT, lod, shadows, far, 0) != 0) {
+    say("scenes: copying the game's files failed: the game's own");
+    return 0;
+  }
+  if (mount_libs() != 0) {
+    say("scenes: the game's own (no mount)");
+    return 0;
+  }
+  g_spx_mounted = 1;
+  uint32_t on = 1;
+  kernel_proc_copyin(pid, &on, g_base + g_hdroff + offsetof(struct a_header, scenes), 4);
+  say("scenes: shadow maps %s%u, shadows reaching %.1f m (the game's 10), the first three detail "
+      "distances x%.2f: %u values in %u files, opened from /astrobotvr2/spx (%lds)",
+      list >= 0 ? "a step up, the headset's 2048 -> " : "the game's, ",
+      shadows ? (unsigned)shadows : 2048, SPX_FAR_HMD * far, lod, g_spx_changed, g_spx_files,
+      (long)(time(NULL) - t0));
+  if (list < 0)
+    return 0;
+  uint64_t size = k_shadow_lists[list].size;
+  return k_shadow_lists[list].maps * (size * size - 2048 * 2048) * 4;
+}
+
+/* the game is gone (or never got the agent): the libraries' mount goes with it */
+static void unmount_scenes(void) {
+  if (!g_spx_mounted)
+    return;
+  g_spx_mounted = 0;
+  unmount_libs(1);
 }
 
 /* The game is attached and stopped. 0 = the agent is in (the game stays stopped), 1 = the entry
@@ -1533,7 +1860,9 @@ static int inject(pid_t pid) {
       if (er == -3)
         return -1;
       if (er == 0) {
-        patch_resolution(pid); /* before the game makes a render target */
+        uint64_t shadows = patch_scenes(pid); /* before the game reads a scene's settings */
+        patch_resolution(pid, shadows);       /* before the game makes a render target */
+        patch_frame_rate(pid);
         pt_detach(pid, 0);
         pt_tid = 0;
         say("agent in at the entry point");
@@ -1669,7 +1998,8 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
       else if (sh.cmd == 5) {
         say("pointed %d unbound imports at the agent's stub",
             stub_unbound(pid, sh.cmd_arg, mirror_header()->unbound_stub));
-        unmount_libs(0); /* the libraries are loaded */
+        if (!g_spx_mounted)
+          unmount_libs(0); /* the libraries are loaded (and no scene copies are read) */
       }
       else if (sh.cmd == 7)
         stage_lib(sh.cmd_arg[0], sh.cmd_arg[1]);
@@ -1773,6 +2103,7 @@ int main(void) {
                             "Close Astro Bot and start it again (AstroBotVR2 stays ready)."
                           : "AstroBotVR2 couldn't get into the game. Close Astro Bot and start it again.");
         say("load failed");
+        unmount_scenes();
         done = pid;
         reset_game_state();
         continue;
@@ -1787,6 +2118,7 @@ int main(void) {
     patch_av_service();
     int quit = serve(pid, proc, adopted);
     restore_av_service();
+    unmount_scenes();
     unmount_libs(1);
     done = pid;
     reset_game_state();

@@ -18,6 +18,7 @@ libkernel.sprx           sceKernelAllocateDirectMemory
 libkernel.sprx           sceKernelMapDirectMemory
 libkernel.sprx           sceKernelGetAppInfo
 libkernel.sprx           sceKernelIsPs4Process
+libkernel.sprx           sceKernelStat
 libkernel.sprx           sceKernelGetProsperoCompiledSdkVersion
 libkernel.sprx           get_authinfo
 libkernel.sprx           sceKernelGetAppInfoSized=d7xu4QDJw8Q
