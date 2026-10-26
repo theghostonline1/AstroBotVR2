@@ -29,6 +29,9 @@ the controller.
 - Taking the headset off pauses the game, putting it back on carries on
 - The PS VR2 field of view: the game is told the headset's real lens angles,
   so the picture fills the view at the right scale
+- A sharper picture: the game draws each eye at 2000x2136 instead of its own
+  1440x1536, about one of its pixels for each of the headset's (see
+  Resolution)
 - The controller: the game's in-world DualShock 4 follows your controller's
   orientation (a DualSense works)
 - Hand tracking: hold the controller with both hands and the in-game one sits
@@ -167,6 +170,28 @@ Let go with one hand and it goes back to its spot.
 Nothing to set up. The first start after updating takes a few seconds longer
 while the payload prepares the library.
 
+## Resolution
+
+On a PS4 Pro the game draws each eye at up to 1440x1536, and PS VR2's panels
+are 2000x2040, so the picture was stretched to fill them. Now the game draws at
+2000x2136 an eye: every size its variable resolution moves between (816x870 to
+1440x1536) grows by the same factor, the pictures it hands to the headset with
+the largest, and the memory they take with them (its render-target pools and
+the graphics memory they come from). The game then draws everything at that
+size itself: a sharper picture, not an enlarged one. 60 fps held on a 12.40
+console at 2000; where a scene is heavier, the game steps down a size as it
+always did.
+
+To pick another size, put its width in `/data/astrobotvr2/resolution.txt`: from
+1441 to 2880 (the height follows), or `off` for the game's own 1440x1536. It is
+read each time the game starts, so no need to send the payload again. It only
+takes effect when the game is started after the payload: sent with the game
+already open, the game keeps its own sizes until it is started again.
+
+Where the game keeps its sizes and its render-target memory, and how much
+memory a size takes, come from AstroQuest's PC version, which does the same in
+its emulator.
+
 ## How it works
 
 The short version: the PS4 game runs in PS4 mode, with a PS4 GPU context, and
@@ -181,8 +206,8 @@ The long version is in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 
 - [AstroQuest](https://github.com/bigmak94/AstroQuest) by bigmak94, the PC and
   Quest port. Its research on the game (the PS VR calls it makes, the build
-  check, how to seat the player and place the controller) made this a lot
-  faster.
+  check, how to seat the player and place the controller, where its scene
+  sizes and render-target memory are) made this a lot faster.
 - [shadPS4](https://github.com/shadps4-emu/shadPS4), for the PS VR structure
   layouts.
 - John Törnblom, for the [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk),

@@ -192,6 +192,18 @@ static s32 h_sceHmdReprojectionStart(const struct hmd_reprojection_param *p,
   if (!p || !ts || !p->texture[0] || !p->texture[1])
     return HMD_ERR_PARAMETER_NULL;
   u32 n = __atomic_fetch_add(&g_vr.frames_in, 1, __ATOMIC_RELAXED);
+  { /* how many frames the game draws: 60 a second at full speed (resolution.txt) */
+    static u64 since;
+    static u32 n0;
+    u64 now = sceKernelGetProcessTime();
+    if (!since)
+      since = now, n0 = n;
+    else if (now - since >= 10000000) {
+      u32 d = n - n0;
+      LOG("hmd: the game drew %u frames in the last 10 s (%u.%u a second)", d, d / 10, d % 10);
+      since = now, n0 = n;
+    }
+  }
   if (n < 3 || (n % 3600) == 0) {
     LOG("hmd: ReprojectionStart #%u flip_arg %ld option %d flags 0x%x u40 0x%x u48 0x%lx u50 0x%x "
         "label %p",

@@ -1313,6 +1313,131 @@ static uint64_t eboot_entry(pid_t pid) {
   return !base || lo == ~0ull ? 0 : base + eh->e_entry - lo;
 }
 
+/* ---- the eyes' resolution (resolution.txt) ----
+ * Astro Bot draws each eye's scene at one of four sizes (816x870, 960x1080, 1200x1280, 1440x1536;
+ * its variable resolution moves between them) and hands six 1440x1536 eye textures over. PS VR2's
+ * panels are 2000x2040, so the picture is stretched. With OUT_DIR/resolution.txt giving a width
+ * above 1440 ("1728", or "1728x1840": the height follows), every one of those sizes grows by the
+ * same factor (rounded to eighths), the eye textures with the largest, and the memory they take
+ * with them: the render targets' pool (200 MB), the smaller one beside it (10 MB) and the
+ * graphics heap both come out of (872 MB), the pools by their pixels and a tenth more, the heap
+ * by what they grow and 200 MB a factor of pixels more. "off" leaves the stock sizes; without the
+ * file RES_DEFAULT_WIDTH. Where each size is kept (a table of widths, one of heights, the switch
+ * that makes the scene's targets, a table of pixel counts the game's own choice goes by, the eye
+ * textures), the pools and the heap, and the sizing, are AstroQuest's (bigmak94, GPL-2.0-or-later:
+ * src/core/known_title_builds.h, known_title.cpp), checked here in this build. Written only while
+ * the game is stopped at its entry point, before it makes a render target, and only if every place
+ * holds what the stock build has there. */
+#define RES_DEFAULT_WIDTH 2000
+#define RES_MAX_WIDTH 2880 /* what the game's spare memory on PS5 takes (4x the pixels) */
+static const uint32_t k_res_sizes[7][2] = {{640, 360},  {1280, 720}, {1920, 1080}, {816, 870},
+                                           {960, 1080}, {1200, 1280}, {1440, 1536}};
+#define RES_WIDTHS 0x12da900   /* u32 [7] */
+#define RES_HEIGHTS 0x12da920  /* u32 [7] */
+#define RES_PIXELS 0x1645048   /* u64, 32 bytes apart */
+static const uint32_t k_res_switch[4][2] = {/* levels 3..6: height, then width (u32 immediates) */
+                                            {0xf2242f, 0xf22435},
+                                            {0xf2240d, 0xf22413},
+                                            {0xf22551, 0xf22557},
+                                            {0xf2255f, 0xf22565}};
+static const uint32_t k_res_eye[4] = {0xc3fad0, 0xc3fad5, 0xc3fb5c, 0xc3fb61}; /* w, h, w, h */
+static const uint32_t k_res_target_pool[2] = {0xef8bf7, 0xef8c4d};             /* 200 MB */
+static const uint32_t k_res_small_pool[3] = {0xf22194, 0xf221be, 0xf221dd};    /* 10 MB */
+#define RES_HEAP 0x1269708 /* u64: 872 MB */
+#define RES_TARGET_POOL 0xc800000u
+#define RES_SMALL_POOL 0xa00000u
+#define RES_HEAP_SIZE 0x36800000ull
+
+struct res_change {
+  uint32_t at;
+  uint8_t bytes;
+  uint64_t was, now;
+};
+
+static uint32_t res_eighths(double v) { return (uint32_t)(v / 8.0 + 0.5) * 8; }
+
+/* every place the sizes are kept, with the stock build's value and the one for `factor` */
+static int res_changes(double factor, struct res_change *c, uint64_t *pools) {
+  const uint64_t MB = 1ull << 20;
+  int n = 0;
+  uint32_t now[7][2];
+  for (int l = 3; l <= 6; l++) {
+    now[l][0] = res_eighths(k_res_sizes[l][0] * factor);
+    now[l][1] = res_eighths(k_res_sizes[l][1] * factor);
+    const uint32_t *was = k_res_sizes[l];
+    c[n++] = (struct res_change){RES_WIDTHS + 4 * l, 4, was[0], now[l][0]};
+    c[n++] = (struct res_change){RES_HEIGHTS + 4 * l, 4, was[1], now[l][1]};
+    c[n++] = (struct res_change){k_res_switch[l - 3][0], 4, was[1], now[l][1]};
+    c[n++] = (struct res_change){k_res_switch[l - 3][1], 4, was[0], now[l][0]};
+    c[n++] = (struct res_change){RES_PIXELS + 32 * l, 8, (uint64_t)was[0] * was[1],
+                                 (uint64_t)now[l][0] * now[l][1]};
+  }
+  for (int i = 0; i < 4; i++)
+    c[n++] = (struct res_change){k_res_eye[i], 4, k_res_sizes[6][i % 2], now[6][i % 2]};
+  /* what they take grows with their pixels, and some room besides */
+  double px = factor * factor;
+  uint64_t tp = ((uint64_t)(RES_TARGET_POOL * px * 1.1) + MB - 1) / MB * MB;
+  uint64_t sp = ((uint64_t)(RES_SMALL_POOL * px * 1.1) + MB - 1) / MB * MB;
+  uint64_t heap = RES_HEAP_SIZE + (tp - RES_TARGET_POOL) + (sp - RES_SMALL_POOL) +
+                  (uint64_t)(200.0 * MB * (px - 1.0));
+  heap = (heap + MB - 1) / MB * MB;
+  for (int i = 0; i < 2; i++)
+    c[n++] = (struct res_change){k_res_target_pool[i], 4, RES_TARGET_POOL, tp};
+  for (int i = 0; i < 3; i++)
+    c[n++] = (struct res_change){k_res_small_pool[i], 4, RES_SMALL_POOL, sp};
+  c[n++] = (struct res_change){RES_HEAP, 8, RES_HEAP_SIZE, heap};
+  pools[0] = tp, pools[1] = sp, pools[2] = heap;
+  pools[3] = now[6][0], pools[4] = now[6][1], pools[5] = now[3][0], pools[6] = now[3][1];
+  return n;
+}
+
+static void patch_resolution(pid_t pid) {
+  unsigned w = RES_DEFAULT_WIDTH;
+  FILE *f = fopen(OUT_DIR "/resolution.txt", "r");
+  if (f) {
+    char line[64] = {0};
+    unsigned a = 0;
+    if (fgets(line, sizeof line, f)) {
+      if (!strncmp(line, "off", 3) || !strncmp(line, "OFF", 3)) {
+        fclose(f);
+        say("resolution: stock, 1440x1536 (resolution.txt says off)");
+        return;
+      }
+      if (sscanf(line, "%u", &a) == 1 && a >= 1440 && a <= RES_MAX_WIDTH)
+        w = a;
+      else
+        say("resolution: resolution.txt is not a width from 1440 to %u; using %u", RES_MAX_WIDTH,
+            w);
+    }
+    fclose(f);
+  }
+  if (w <= 1440) {
+    say("resolution: stock, 1440x1536");
+    return;
+  }
+  uint64_t base = eboot_mapbase(pid);
+  if (!base)
+    return;
+  struct res_change c[48];
+  uint64_t got[7];
+  int n = res_changes(w / 1440.0, c, got);
+  for (int i = 0; i < n; i++) {
+    uint64_t cur = 0;
+    if (kernel_proc_copyout(pid, base + c[i].at, &cur, c[i].bytes) != 0 || cur != c[i].was) {
+      say("resolution: 0x%x holds 0x%lx, not the stock build's 0x%lx: stock 1440x1536", c[i].at,
+          (unsigned long)cur, (unsigned long)c[i].was);
+      return;
+    }
+  }
+  for (int i = 0; i < n; i++)
+    kernel_proc_copyin(pid, &c[i].now, base + c[i].at, c[i].bytes);
+  say("resolution: eyes at %lux%lu (stock 1440x1536), the smallest step %lux%lu; render targets "
+      "%lu MB, the small pool %lu MB, the graphics heap %lu MB (stock 200, 10, 872)",
+      (unsigned long)got[3], (unsigned long)got[4], (unsigned long)got[5], (unsigned long)got[6],
+      (unsigned long)(got[0] >> 20), (unsigned long)(got[1] >> 20),
+      (unsigned long)(got[2] >> 20));
+}
+
 /* The game is attached and stopped. 0 = the agent is in (the game stays stopped), 1 = the entry
  * point didn't come in wait_ms (the game had started: use the traps), -1 = the load failed,
  * -3 = the game ended. */
@@ -1408,6 +1533,7 @@ static int inject(pid_t pid) {
       if (er == -3)
         return -1;
       if (er == 0) {
+        patch_resolution(pid); /* before the game makes a render target */
         pt_detach(pid, 0);
         pt_tid = 0;
         say("agent in at the entry point");
@@ -1431,6 +1557,7 @@ static int inject(pid_t pid) {
     pt_tid = 0;
     if (rc == 0) {
       say("agent in through the traps (try %d)", tries);
+      say("resolution: stock, 1440x1536 (the game had started: its render targets are made)");
       return 0;
     }
     usleep(20000);
