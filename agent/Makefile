@@ -6,10 +6,10 @@ LLD ?= $(firstword $(wildcard $(LLVM)/ld.lld /opt/homebrew/opt/lld/bin/ld.lld) l
 CFLAGS := -target x86_64-unknown-freebsd12 -ffreestanding -fno-builtin -nostdlib -fPIC \
 	-fvisibility=hidden -O2 -Wall -fno-stack-protector -fno-asynchronous-unwind-tables \
 	-fno-unwind-tables -mno-red-zone -std=gnu11 -fno-omit-frame-pointer
-SRCS := core.c hooks.c vr.c vr2.c gen1.c ps5compat.c mirror.c hand.c
+SRCS := core.c hooks.c vr.c vr2.c gen1.c ps5compat.c mirror.c filter.c aniso.c hand.c pads.c
 # the payload's shader translator, for libSceVrHand's shaders (hand.c)
 OBJS := $(SRCS:%.c=build/%.o) build/rdna2gcn.o
-HDRS := agent.h psvr1.h vr.h vr2.h nids_gen.h hooks.inc imports.inc mirror_gcn.h ../common/firmware.h
+HDRS := agent.h psvr1.h vr.h vr2.h nids_gen.h hooks.inc imports.inc mirror_gcn.h filter_gcn.h ../common/firmware.h
 
 all: build/agent.elf
 
@@ -18,6 +18,9 @@ nids_gen.h hooks.inc: imports.def hooks.def ../tools/gen_nids.py
 
 mirror_gcn.h: mirror.s ../tools/gcn_asm.py
 	python3 ../tools/gcn_asm.py mirror.s $@ k_mirror_gcn
+
+filter_gcn.h: ../tools/gpu/filter.c ../tools/gcn_cc.py
+	python3 ../tools/gcn_cc.py ../tools/gpu/filter.c $@ k_filter_gcn
 
 build/%.o: %.c $(HDRS)
 	@mkdir -p build

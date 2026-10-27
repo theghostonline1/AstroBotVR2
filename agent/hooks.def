@@ -55,6 +55,7 @@ sceSocialScreenCloseSeparateMode
 sceSystemServiceGetStatus
 sceSystemServiceReceiveEvent
 scePadRead
+scePadSetVibration
 sceKernelWaitEqueue
 sceVideoOutAddVblankEvent
 sceVideoOutGetFlipStatus

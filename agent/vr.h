@@ -25,6 +25,7 @@ struct vr_frame {
   u64 render_time;
   s64 flip_arg;
   u32 seq;
+  volatile u64 *label; /* the game's GPU writes it when the frame is drawn (filter.c waits) */
 };
 
 struct vr_state {
@@ -73,6 +74,10 @@ void vr_recenter(void);
 void vr_request_recenter(const char *why);
 int vr_reset_event(int take); /* a ResetVrPosition owed to the game (take: and hand it over) */
 void vr_pad_read(u8 *sample); /* one 0x78-byte scePadRead sample; may hold back buttons */
+/* pads.c: the DualSense's adaptive triggers and the touchpad on its triggers */
+void pads_start(void);
+s32 pads_read(s32 handle, u8 *data, s32 num, s32 n);
+int pads_vibration(s32 handle, const u8 *param);
 void vr_game_to_tracker(const struct pose *g, float pos[3], float rot[4]);
 int vr2_head_pose(u64 time, float pos[3], float quat[4]);
 int hand_palm(int hand, float pos[3]); /* hand.c: 0 left, 1 right; VrTracker2 space; 1 = seen */

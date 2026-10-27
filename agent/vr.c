@@ -22,6 +22,7 @@ void vr_submit_frame(const struct hmd_reprojection_param *p, const struct hmd_tr
   f->render_time = ts->timestamp;
   f->flip_arg = flip_arg;
   f->seq = seq;
+  f->label = (volatile u64 *)p->frame_label;
   __atomic_store_n(&g_vr.frame_w, seq, __ATOMIC_RELEASE);
 }
 
@@ -302,6 +303,19 @@ static int pad_in_hands(const float q[4], float dt, float goal[3]) {
   return 1;
 }
 
+/* Hands lost (out of the cameras' view, or one of them unseen a moment), the controller stays where
+ * they last had it, for PAD_KEEP or as long as it is held still (barely turning), before it glides
+ * to its place; seen again, it glides back into them over PAD_REGAIN rather than snapping. At the
+ * edge of the cameras' view, where the palms come and go, it stays in the hands. */
+#define PAD_KEEP 2000000  /* us */
+#define PAD_STILL_W 0.35f /* rad/s */
+#define PAD_REGAIN 150000 /* us */
+static struct {
+  float at[3]; /* where the hands last had it */
+  u64 lost, back; /* when they were lost (0: they have it) and seen again */
+  u32 had, gen;
+} g_kept;
+
 /* ---- the controller: orientation from libScePad, place in front of the player ---- */
 static void pad_pose(struct tracked *out) {
   float q[4];
@@ -316,13 +330,34 @@ static void pad_pose(struct tracked *out) {
   }
   u64 t = now_us();
   float dt = g_pad.shown_ok ? (float)(t - g_pad.shown_t) * 1e-6f : 0.0f, goal[3];
-  int hands = pad_in_hands(q, dt, goal);
+  int hands = pad_in_hands(q, dt, goal), kept = 0;
+  if (g_kept.gen != g_seat.gen) /* a place counted from the seat before */
+    g_kept.had = 0, g_kept.gen = g_seat.gen;
+  if (hands) {
+    if (g_kept.lost)
+      g_kept.back = t;
+    memcpy(g_kept.at, goal, 12);
+    g_kept.had = 1, g_kept.lost = 0;
+  } else if (g_kept.had) {
+    float w2 = g_pad.w[0] * g_pad.w[0] + g_pad.w[1] * g_pad.w[1] + g_pad.w[2] * g_pad.w[2];
+    if (!g_kept.lost || w2 < PAD_STILL_W * PAD_STILL_W)
+      g_kept.lost = t; /* held still: kept there */
+    if ((t > g_kept.lost ? t - g_kept.lost : 0) < PAD_KEEP) {
+      memcpy(goal, g_kept.at, 12);
+      kept = 1;
+    } else {
+      g_kept.had = 0;
+      static u32 logged;
+      if (logged++ < 20)
+        LOG("vr: controller unseen %u s: to its place", PAD_KEEP / 1000000);
+    }
+  }
   qmul(g_pad.align, q, out->pose.rot);
   qrot(out->pose.rot, g_pad.w, out->ang_vel);
   /* Unseen, it hangs off the head's position, not its turn (hands do not swing round when the
    * player looks about), at the standard place or the player's own, before them whichever way
    * the view is turned; and glides there rather than jumping (AstroQuest's GetPad). */
-  if (!hands) {
+  if (!hands && !kept) {
     float o[3];
     qrot(g_seat.turn, g_pad.own ? g_pad.own_offset : k_pad_offset, o);
     for (int i = 0; i < 3; i++)
@@ -332,9 +367,24 @@ static void pad_pose(struct tracked *out) {
     memcpy(g_pad.shown, goal, 12);
     g_pad.shown_ok = 1;
   } else {
-    float a = dt / ((hands ? 0.035f : 0.30f) + dt);
-    for (int i = 0; i < 3; i++)
-      g_pad.shown[i] += (goal[i] - g_pad.shown[i]) * a;
+    /* just back in the hands 80 ms, kept 35 ms (it doesn't move), to its place 0.3 s; in the
+     * hands as a One Euro filter (Casiez, Roussel, Vogel 2012): 35 ms while it is still or slow,
+     * less as it moves faster (to 8 ms), so a move trails it less and a still one doesn't jitter;
+     * its speed taken over about 80 ms (2 Hz), the palms' jitter barely counting */
+    static float e_dx[3];
+    int euro = hands && (t > g_kept.back ? t - g_kept.back : 0) >= PAD_REGAIN;
+    float tc = !hands && !kept ? 0.30f : hands ? 0.08f : 0.035f;
+    for (int i = 0; i < 3; i++) {
+      if (euro && dt > 0) {
+        float raw = (goal[i] - g_pad.shown[i]) / dt;
+        e_dx[i] += (raw - e_dx[i]) * (dt / (dt + 1.0f / (6.2831853f * 2.0f)));
+        float f = 4.55f + 25.0f * (e_dx[i] < 0 ? -e_dx[i] : e_dx[i]); /* Hz: 35 ms still */
+        tc = 1.0f / (6.2831853f * (f > 20.0f ? 20.0f : f));
+      } else {
+        e_dx[i] = 0;
+      }
+      g_pad.shown[i] += (goal[i] - g_pad.shown[i]) * (dt / (tc + dt));
+    }
   }
   g_pad.shown_t = t;
   memcpy(out->pose.pos, g_pad.shown, 12);
@@ -419,7 +469,9 @@ static struct {
 } g_swipe;
 
 static void swipe_touch(u8 *d, u32 b, u64 t) {
-  if (d[0x34]) { /* a real finger: it has the pad */
+  /* a real finger has the pad; a touch with an id 0x40-0x7f is pads.c's L2 pull, which a swipe
+   * takes over */
+  if (d[0x34] && !(d[0x40] & 0x40)) {
     g_swipe.doing = g_swipe.swipes = 0;
     g_swipe.was = b;
     return;
@@ -434,7 +486,7 @@ static void swipe_touch(u8 *d, u32 b, u64 t) {
     g_swipe.doing = 1, g_swipe.arrived = 0;
     g_swipe.landed = g_swipe.moved = t;
     g_swipe.y = SWIPE_FROM;
-    g_swipe.id = (u8)((g_swipe.id + 1) & 0x7f);
+    g_swipe.id = (u8)((g_swipe.id + 1) & 0x3f); /* 0x40-0x7f: pads.c's pulls */
   } else if (t - g_swipe.landed >= SWIPE_DWELL) {
     u64 passed = t > g_swipe.moved ? t - g_swipe.moved : 0;
     float step = SWIPE_SPEED * (float)(passed > 50000 ? 50000 : passed) * 1e-6f;
@@ -467,7 +519,10 @@ void vr_pad_read(u8 *d) {
   u32 b = *(u32 *)d;
   u64 now = now_us();
   swipe_touch(d, b, now);
-  if (d[0x4c]) {
+  int finite = 1; /* orientation, acceleration and turn (0x0c..0x34): all numbers, or none taken */
+  for (int i = 0; i < 10; i++)
+    finite &= __builtin_isfinite(((const float *)(d + 0x0c))[i]);
+  if (d[0x4c] && finite) {
     memcpy(g_pad.q, d + 0x0c, 16);
     memcpy(g_pad.w, d + 0x28, 12);
     g_pad.ok = 1;

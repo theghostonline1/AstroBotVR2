@@ -78,7 +78,8 @@ struct agent_header {
                    * by vr2.c, 0 with frame_pace 2, where PS VR2 refuses its 90 Hz mode) */
   u32 scenes;     /* written by the injector: 1 = its copies of the scene files are in
                    * /astrobotvr2/spx (shadows.txt, lod.txt) */
-  u32 pad;
+  u32 pads; /* written by the injector: the DualSense's triggers (pads.c: triggers.txt,
+             * triggerpad.txt) */
 };
 extern struct agent_header astro_hdr;
 
@@ -110,7 +111,7 @@ int agent_call(u32 cmd, u64 a0, u64 a1, u64 a2, u64 a3, u32 wait_ms, u32 k, u64 
 
 void agent_log(const char *fmt, ...);
 int agent_vsnprintf(char *out, size_t n, const char *fmt, __builtin_va_list ap);
-int agent_snprintf(char *out, size_t n, const char *fmt, ...);
+int agent_snprintf(char *out, size_t n, const char *fmt, ...); /* returns what it wrote */
 void *memcpy(void *d, const void *s, size_t n);
 void *memset(void *d, int c, size_t n);
 int memcmp(const void *a, const void *b, size_t n);

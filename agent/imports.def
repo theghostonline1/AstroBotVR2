@@ -35,6 +35,11 @@ libSceVideoOut.sprx      sceVideoOutRegisterBuffers2
 libSceVideoOut.sprx      sceVideoOutSubmitFlip
 libSceVideoOut.sprx      sceVideoOutEnhancedAttribute=Wu+K43K3ToE
 libSceHmdSetupDialog.sprx sceHmdSetupDialogClose
+# the vblank thread onto the agent's cores (hooks.c)
+libkernel.sprx           scePthreadSetaffinity
+libkernel.sprx           scePthreadSetprio
+# the DualSense's adaptive triggers (pads.c)
+libScePad.sprx           scePadSetTriggerEffect
 # loaded by the game after the agent (resolved before the PS5 libraries load)
 libSceVideodec2.sprx     sceVideodec2QueryComputeMemoryInfo
 libSceVideodec2.sprx     sceVideodec2AllocateComputeQueue

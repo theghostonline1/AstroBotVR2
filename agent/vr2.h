@@ -33,6 +33,18 @@ void ps5compat_install_hand(int handle);
 /* hand.c: PS VR2 hand tracking (libSceVrHand) */
 void hand_start(void); /* hand_palm() is in vr.h */
 
+/* filter.c: the eye pictures' filter (sharpen.txt, fxaa.txt) and the settings the injector
+ * writes; aniso.c: anisotropic filtering of the game's textures (aniso.txt) */
+struct filter_cfg {
+  float sharp, fxaa; /* 0 off ... 1 */
+  u32 aniso;         /* MAX_ANISO_RATIO: 0 off, 1 2x, 2 4x, 3 8x, 4 16x */
+  u32 fxaa_q;        /* 1: FXAA's PC quality form (fxaa.txt 2) */
+  u64 aniso_back;    /* where aniso_entry goes on in the game's code */
+};
+extern struct filter_cfg g_filter_cfg;
+void filter_frame(const struct vr_frame *f, u32 vw, u32 vh);
+void aniso_report(u64 now);
+
 /* mirror.c: the headset picture on the TV */
 void mirror_start(void);
 void mirror_note_port(s32 port, const void *attr);

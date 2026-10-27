@@ -36,6 +36,7 @@ _Static_assert(sizeof(struct agent_header) == 120, "injector header ABI");
 _Static_assert(offsetof(struct agent_header, firmware) == 92, "injector firmware field ABI");
 _Static_assert(offsetof(struct agent_header, frame_pace) == 104, "injector frame pace field ABI");
 _Static_assert(offsetof(struct agent_header, scenes) == 112, "injector scenes field ABI");
+_Static_assert(offsetof(struct agent_header, pads) == 116, "injector pads field ABI");
 
 __attribute__((used, section(".astro_hdr"))) struct agent_header astro_hdr = {
     .magic = AGENT_MAGIC,
@@ -208,7 +209,9 @@ int agent_snprintf(char *out, size_t n, const char *fmt, ...) {
   va_start(ap, fmt);
   int r = agent_vsnprintf(out, n, fmt, ap);
   va_end(ap);
-  return r;
+  /* what it wrote, not what it would have: lines are built with o += agent_snprintf(b + o,
+   * sizeof b - o, ...), which a longer line would have taken past the buffer's end */
+  return n ? (r < (int)n - 1 ? r : (int)n - 1) : 0;
 }
 
 void agent_log(const char *fmt, ...) {
@@ -220,8 +223,13 @@ void agent_log(const char *fmt, ...) {
   if (len > (int)sizeof line - 2)
     len = sizeof line - 2;
   line[len++] = '\n';
-  while (__atomic_exchange_n(&g_shared.log_lock, 1, __ATOMIC_ACQUIRE))
-    ;
+  /* spun on a while, then the core given up between tries: a holder of lower priority on the
+   * same core gets to finish */
+  for (u32 spins = 0; __atomic_exchange_n(&g_shared.log_lock, 1, __ATOMIC_ACQUIRE); spins++) {
+    __builtin_ia32_pause();
+    if (spins >= 2000 && sceKernelUsleep)
+      sceKernelUsleep(1); /* 0 returns at once, to no thread of lower priority */
+  }
   u64 w = g_shared.log_wpos;
   for (int i = 0; i < len; i++)
     g_shared.log[(w + i) % LOG_SIZE] = line[i];

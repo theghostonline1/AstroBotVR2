@@ -39,7 +39,9 @@
 #define HAND_RESULT 0xdb8
 #define HAND_PIPE 5  /* PS5VR's; VrHand's queue id is 0x20 + 8 * pipe + queue = 0x48 */
 #define HAND_QUEUE 0 /* (Hmd2 has 0x28; a stuck queue of VrHand's own leaves the headset alone) */
-#define HAND_30HZ 1  /* half rate: the controller glides anyway */
+#define HAND_30HZ 0  /* InitializeParam +0x30: 0 60 Hz (the most it takes), 1 30 Hz */
+#define HAND_POLL 4000 /* us between looks at the results: a new one is taken up within this */
+#define HAND_LOOKS (10000000 / HAND_POLL) /* in 10 s */
 #define HAND_GIVE_UP 3 /* GPU waits in a row that time out: hand tracking stops */
 #define LIB_VRHAND_INDEX 4 /* the payload's library list: libSceVrHand.sprx */
 
@@ -575,6 +577,14 @@ static struct {
 } g_palms;
 
 static void publish_palm(int hand, const float p[3]) {
+  /* a palm that isn't a number, or is more than 10 m off: not one (the controller would follow) */
+  for (int i = 0; i < 3; i++)
+    if (!__builtin_isfinite(p[i]) || p[i] > 10.0f || p[i] < -10.0f) {
+      static u32 dropped;
+      if (dropped++ < 8)
+        LOG("hand: a %s palm that isn't one dropped (%d)", hand ? "right" : "left", (int)i);
+      return;
+    }
   __atomic_fetch_add(&g_palms.seq, 1, __ATOMIC_ACQ_REL);
   memcpy(g_palms.pos[hand], p, 12);
   g_palms.at[hand] = sceKernelGetProcessTime();
@@ -700,14 +710,15 @@ static void track(void) {
         seen[h]++;
       }
     }
-    if (++ticks == 300) { /* 10 s */
+    if (++ticks == HAND_LOOKS) { /* 10 s */
       LOG("hand: seen %u%% / %u%% of the last 10 s; GPU: %u buffers, %u dispatches (%u dropped), "
           "%u draws dropped, %u graphics buffers, %u waits (%u timed out)",
-          seen[0] / 3, seen[1] / 3, g_stats.buffers, g_stats.dispatches, g_stats.dropped,
+          seen[0] * 100 / HAND_LOOKS, seen[1] * 100 / HAND_LOOKS, g_stats.buffers,
+          g_stats.dispatches, g_stats.dropped,
           g_stats.draws, g_stats.gfx, g_stats.waits, g_stats.timeouts);
       ticks = seen[0] = seen[1] = 0;
     }
-    sceKernelUsleep(33333);
+    sceKernelUsleep(HAND_POLL);
   }
   LOG("hand: VrHandStop 0x%x, VrHandFinalize 0x%x", sceVrHandStop(), sceVrHandFinalize());
 }

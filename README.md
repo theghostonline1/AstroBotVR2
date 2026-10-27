@@ -147,12 +147,17 @@ Needs the [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk), LLVM
     make
 
 The output is `payload/astrobotvr2.elf`. The in-game part (`agent/`) is built
-first and embedded in it.
+first and embedded in it. The GPU shaders' headers (`agent/mirror_gcn.h`,
+`agent/filter_gcn.h`) are checked in; rebuilding them after changing their
+sources also needs LLVM's `llvm-mc`, `llc` and `llvm-objcopy` with the AMDGPU
+target (Homebrew's LLVM has it).
 
 - `agent/` runs inside the game: the PS VR emulation (`hooks.c`, `vr.c`), the
   PS VR2 output and tracking (`vr2.c`), the GPU compatibility layer (`gen1.c`),
   the PS5-library fixes (`ps5compat.c`), the TV picture (`mirror.c`, with
-  its GCN shader in `mirror.s`) and hand tracking (`hand.c`).
+  its GCN shader in `mirror.s`), hand tracking (`hand.c`), sharpening and FXAA
+  (`filter.c`, its shader built from `tools/gpu/filter.c`), anisotropic
+  filtering (`aniso.c`) and the DualSense's triggers (`pads.c`).
 - `payload/` is the loader: it builds the libraries and the shader on first
   run (`prepare.c`, `fself.c`, `rdna2gcn.c`, `selfpager.c`), puts the agent
   into the game (`main.c`, `pt.c`) and serves its requests.
@@ -170,7 +175,9 @@ context, the same way the reprojection shader is.
 
 When both palms are seen around the controller, the in-game controller sits
 between them (AstroQuest's rule) and turns with the line between your hands.
-Let go with one hand and it goes back to its spot.
+Take your hands out of view, or let go with one, and it stays where they left
+it for two seconds (or as long as you hold it still), then glides back to its
+spot; it glides into your hands again when they're seen.
 
 Nothing to set up. The first start after updating takes a few seconds longer
 while the payload prepares the library.
@@ -244,6 +251,43 @@ starts.
   and a model 20 m away is small in the headset. (A value below 1, like `0.1`,
   makes it easy to see: models turn simple a few metres away.)
 
+## Picture
+
+Three more files, read when the game starts; each is off unless it is there:
+
+- `/data/astrobotvr2/sharpen.txt`: sharpening of what you see in the headset,
+  from `0` to `1` (AMD's contrast adaptive sharpening: soft detail gets
+  sharper, edges that are sharp already are left about as they are). `0.5` is
+  a good start.
+- `/data/astrobotvr2/fxaa.txt`: smoothing of jagged edges (FXAA), from `0` to
+  `1`; `2` is FXAA's higher-quality form, which follows long edges further
+  (railings, platform edges) for a little more GPU time.
+- `/data/astrobotvr2/aniso.txt`: anisotropic filtering of the game's textures,
+  `2`, `4`, `8` or `16`: floors, paths and walls seen at a slant stay sharp
+  further away instead of turning to a smear.
+
+Sharpening and smoothing run on the headset's GPU queue between the game and the
+headset (about 0.6 ms of GPU time a frame); a frame the game hasn't finished
+drawing in time is shown as it is. A good start: `aniso.txt` 16, `fxaa.txt` 2
+and `sharpen.txt` 0.5. FXAA smooths each frame's edges but not the shimmer of
+thin and curved edges as you move; more sharpening makes that shimmer show
+more.
+
+## Triggers
+
+On the DualSense, the triggers work the touchpad, as AstroQuest does: pulling
+the right trigger presses it (the water cannon, the machine gun), and the left
+trigger pulls a finger back on it (the catapult at the end of a level): let it
+go quickly to fire, ease it back to let the catapult down. The touchpad itself
+keeps working. The triggers push back too: the left one stiffens as you pull
+it, like the catapult's band, and the right one resists where it starts to fire
+and shakes with the game's rumble while it does. Both are read when the game
+starts:
+
+- `/data/astrobotvr2/triggerpad.txt`: `0` keeps the triggers off the touchpad
+  (they then get a light resistance only).
+- `/data/astrobotvr2/triggers.txt`: `0` leaves the triggers alone.
+
 ## How it works
 
 The short version: the PS4 game runs in PS4 mode, with a PS4 GPU context, and
@@ -266,6 +310,9 @@ The long version is in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 - John Törnblom, for the [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk),
   `pt.c` and the fake-SELF format.
 - idlesauce, for [ps5-self-pager](https://github.com/idlesauce/ps5-self-pager).
+- AMD, for [FidelityFX CAS](https://github.com/GPUOpen-Effects/FidelityFX-CAS)
+  (MIT licence), and Timothy Lottes, for FXAA: the sharpening and edge
+  smoothing are written after them.
 
 ## Support
 

@@ -411,6 +411,7 @@ static void game_loop(void) {
     if (ky <= 0.0f || ky > 1.0f)
       ky = 1.0f;
     u32 vw = (u32)(tw * kx + 0.5f), vh = (u32)(th * ky + 0.5f);
+    filter_frame(&f, vw, vh);
     float tl[4] = {fv->tan_out, fv->tan_in, fv->tan_top, fv->tan_bottom}; /* left, right, up, down */
     float tr[4] = {fv->tan_in, fv->tan_out, fv->tan_top, fv->tan_bottom};
     float pos[3], rot[4];
@@ -457,6 +458,7 @@ static void *vr2_thread(void *arg) {
   wait_headset_ready();
   if (tracker_init() != 0)
     LOG("vr2: no head tracking");
+  pads_start();
   if (output_init() != 0 || register_game_pairs() != 0) {
     LOG("vr2: the headset output could not be started");
     return 0;

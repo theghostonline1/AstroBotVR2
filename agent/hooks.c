@@ -335,6 +335,15 @@ static s32 h_sceHmdReprojectionStop(void) {
  * would drift from the headset's: every few seconds a frame would come too many or too few. */
 static void *vblank_thread(void *arg) {
   (void)arg;
+  /* Made from the game's main thread, it would run where that does (core 0 above all) and wake
+   * every fraction of a millisecond there: onto the cores and priority of the agent's other
+   * threads and the game's own PS VR thread (Hmd::ReproThread: 4 to 6, 256). */
+  {
+    void *self = scePthreadSelf();
+    int a = scePthreadSetaffinity ? scePthreadSetaffinity(self, 0x70) : -1;
+    int pr = scePthreadSetprio ? scePthreadSetprio(self, 256) : -1;
+    LOG("vblank: on cores 0x70 (0x%x), priority 256 (0x%x)", a, pr);
+  }
   u64 next_ns = now_us() * 1000, last_sync = 0;
   u32 seen = gen1_refreshes(), locked = 0, switches = 0;
   while (g_shared.cmd != 1) {
@@ -482,11 +491,21 @@ static s32 h_sceVideoOutGetFlipStatus(s32 vo, u64 *st) {
 /* ---------------------------------------------------------------- pad */
 /* The game copies only acceleration and angular velocity from each sample; libScePad's own
  * fused orientation (+0x0c, tilt-corrected) becomes the tracked controller's orientation. */
+/* The game's rumble, seen by pads.c (the right trigger shakes with it) on its way to the
+ * DualSense. */
+static s32 h_scePadSetVibration(s32 handle, const u8 *param) {
+  pads_vibration(handle, param);
+  return CALL_ORIG(s32(*)(s32, const u8 *), scePadSetVibration, handle, param);
+}
+
+/* The DualSense's triggers work the touchpad (triggerpad.txt) and get their effects (pads.c). */
 static s32 h_scePadRead(s32 handle, u8 *data, s32 num) {
   static s32 player = -1; /* the first controller the game reads is the one it tracks */
   s32 n = CALL_ORIG(s32(*)(s32, u8 *, s32), scePadRead, handle, data, num);
   if (player < 0 && n > 0)
     player = handle;
+  if (handle == player)
+    n = pads_read(handle, data, num, n);
   for (s32 i = 0; data && handle == player && i < n; i++)
     vr_pad_read(data + (u64)i * 0x78);
   return n;

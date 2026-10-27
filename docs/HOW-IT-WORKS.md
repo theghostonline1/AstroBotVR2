@@ -340,11 +340,47 @@ translation, with one set of instruction semantics: all 175 dispatches of a
 frame come out the same. The detection network was also checked against
 what the console's GPU wrote, one dispatch at a time.
 
-The result is read 30 times a second. When both palms are seen 5 to 32 cm
-apart, the controller sits between them, 1.5 cm up and 3.5 cm ahead, and its
-heading follows the line between your hands (AstroQuest's rule). With one
-hand on the controller VrHand keeps losing track of it, so one hand isn't
-used yet.
+VrHand runs at 60 Hz, the most it takes, and its result is looked at every
+4 ms. When both palms are seen 5 to 32 cm apart, the controller sits between
+them, 1.5 cm up and 3.5 cm ahead, and its heading follows the line between
+your hands (AstroQuest's rule). Its place is smoothed as a One Euro filter:
+35 ms while it is still or slow, down to 8 ms as it moves faster, so a move
+trails less and a still controller doesn't jitter. When the palms are lost (out
+of the cameras' view, or one of them unseen a moment at its edge), it stays
+where they last had it for 2 seconds, or as long as it is held still, then
+glides to its place before you; seen again, it glides back into your hands.
+With one hand on the controller VrHand keeps losing track of it, so one hand
+isn't used yet.
+
+## 10. The picture
+
+Two optional improvements, each off unless its file is there (README,
+Picture).
+
+**Sharpening and FXAA** (`agent/filter.c`). For every frame the game hands
+over, one compute buffer goes on Hmd2's GPU queue, the one the TV mirror uses,
+before the frame's flip: for each eye a copy of the eye picture into a picture
+of the agent's own, then the filter from that copy back into the eye picture.
+Hmd2's own work for the refreshes that show the frame is submitted after the
+flip, so on the same queue it comes after the filter; the buffer ends by
+holding the queue until its last stores are in memory. The shader is C
+(`tools/gpu/filter.c`), compiled for the PS4's GPU (gfx701) by
+`tools/gcn_cc.py`, and tested on the host by `tools/gpu/test.c`. It is FXAA
+3.11, in its console form or its PC quality form (which follows an edge up
+to 12 pixels each way), then AMD's FidelityFX CAS, whose weights come from the
+unfiltered pixels. The pictures are read and written as UNORM, their sRGB
+values as they are. It costs about 0.6 ms of GPU time a frame.
+
+**Anisotropic filtering** (`agent/aniso.c`). The game sets every texture's
+sampler through one routine, its constant update engine's setSamplers. At the
+entry point the payload replaces the routine's first 15 bytes (six pushes, a
+`movsxd` and a `test`, checked against the stock build) with a jump to the
+agent's `aniso_entry`, which copies the samplers to its stack with the
+mipmapped bilinear ones made anisotropic and calls the routine with the copy,
+so the game's own sampler state is never written. Samplers for shadow maps
+(a depth compare), unnormalized coordinates or min/max filtering are left
+alone, and so is every sampler's mipmap filter: blending mipmaps that the game
+takes one at a time made the console go down while a level loaded.
 
 ## Where the time went
 

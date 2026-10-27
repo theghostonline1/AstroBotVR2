@@ -75,7 +75,7 @@ struct a_header {
   uint64_t gcn; /* struct agent_gcn: the GCN reprojection shader goes here */
   uint32_t ipd_um, firmware;
   uint64_t game_base;
-  uint32_t frame_pace, refresh_hz, scenes, pad4;
+  uint32_t frame_pace, refresh_hz, scenes, pads; /* pads: the controllers (pad_options) */
 };
 struct a_shared_head {
   uint64_t log_wpos;
@@ -87,6 +87,7 @@ _Static_assert(sizeof(struct a_header) == 120, "agent header ABI");
 _Static_assert(offsetof(struct a_header, firmware) == 92, "agent firmware field ABI");
 _Static_assert(offsetof(struct a_header, frame_pace) == 104, "agent frame pace field ABI");
 _Static_assert(offsetof(struct a_header, scenes) == 112, "agent scenes field ABI");
+_Static_assert(offsetof(struct a_header, pads) == 116, "agent pads field ABI");
 
 static uint64_t g_base;    /* agent base in the game */
 static uint8_t *g_mirror;  /* local copy of the agent image */
@@ -393,6 +394,144 @@ static long call_in_game(pid_t pid, uint64_t fn, uint64_t a0) {
 }
 
 /* ---- loading ---- */
+static double read_setting(const char *name);
+static double clampd(double v, double lo, double hi);
+
+/* The DualSense's triggers (the agent's pads.c reads the bits), both on unless a file says 0:
+ *  - triggers.txt: `0` leaves the adaptive triggers alone;
+ *  - triggerpad.txt: `0` keeps its triggers off the touchpad (R2 presses it, L2 pulls a finger
+ *    back on it). */
+#define PADS_NO_TRIGGERS 8u
+#define PADS_TRIGGER_PAD 16u
+
+/* a file saying off: 0 (0.0, 00 ...) or "off", after a UTF-8 byte order mark if any */
+static int says_off(const char *name) {
+  char path[96], line[32] = {0};
+  snprintf(path, sizeof path, OUT_DIR "/%s", name);
+  FILE *f = fopen(path, "r");
+  if (!f)
+    return 0;
+  if (!fgets(line, sizeof line, f))
+    line[0] = 0;
+  fclose(f);
+  char *s = line;
+  if ((unsigned char)s[0] == 0xef && (unsigned char)s[1] == 0xbb && (unsigned char)s[2] == 0xbf)
+    s += 3;
+  while (*s == ' ' || *s == '\t')
+    s++;
+  if (!strncasecmp(s, "off", 3))
+    return 1;
+  char *e;
+  double v = strtod(s, &e);
+  return e != s && v == 0;
+}
+
+static uint32_t pad_options(void) {
+  uint32_t pads = 0;
+  if (says_off("triggers.txt"))
+    pads |= PADS_NO_TRIGGERS;
+  if (!says_off("triggerpad.txt"))
+    pads |= PADS_TRIGGER_PAD;
+  say("agent: adaptive triggers %s, the DualSense's triggers %s",
+      pads & PADS_NO_TRIGGERS ? "off" : "on",
+      pads & PADS_TRIGGER_PAD ? "on the touchpad" : "as they are");
+  return pads;
+}
+
+static uint64_t agent_sym(const char *name) {
+  const Elf64_Ehdr *eh = (const Elf64_Ehdr *)agent_elf;
+  const Elf64_Shdr *sh = (const Elf64_Shdr *)(agent_elf + eh->e_shoff);
+  for (int i = 0; i < eh->e_shnum; i++) {
+    if (sh[i].sh_type != SHT_SYMTAB)
+      continue;
+    const Elf64_Sym *sy = (const Elf64_Sym *)(agent_elf + sh[i].sh_offset);
+    const char *str = (const char *)(agent_elf + sh[sh[i].sh_link].sh_offset);
+    for (size_t j = 0; j < sh[i].sh_size / sizeof *sy; j++)
+      if (strcmp(str + sy[j].st_name, name) == 0)
+        return sy[j].st_value;
+  }
+  return 0;
+}
+
+/* The pictures (the agent's struct filter_cfg, vr2.h): the eye pictures' filter and anisotropic
+ * filtering of the game's textures, each off unless its file is there.
+ *   sharpen.txt  CAS sharpening, 0 to 1
+ *   fxaa.txt     FXAA, 0 to 1 (2: its PC quality form, all of it)
+ *   aniso.txt    2, 4, 8 or 16: anisotropic filtering of the game's textures (agent aniso.c) */
+struct a_filter_cfg {
+  float sharp, fxaa;
+  uint32_t aniso, fxaa_q;
+  uint64_t aniso_back;
+};
+_Static_assert(sizeof(struct a_filter_cfg) == 24, "agent filter settings ABI");
+_Static_assert(offsetof(struct a_filter_cfg, aniso) == 8, "agent filter settings ABI");
+_Static_assert(offsetof(struct a_filter_cfg, fxaa_q) == 12, "agent filter settings ABI");
+_Static_assert(offsetof(struct a_filter_cfg, aniso_back) == 16, "agent filter settings ABI");
+#define ANISO_AT 0xef08c0 /* the game's setSamplers; 15 bytes of it replaced */
+static uint64_t g_aniso_entry; /* aniso_entry in the game, 0: no anisotropic filtering */
+static uint64_t g_aniso_back;  /* where the agent goes back to, as written into it */
+static uint64_t g_aniso_ratio_at; /* g_filter_cfg.aniso in the game */
+static uint32_t g_aniso_ratio;
+
+/* into the agent's image before it goes into the game; anisotropic filtering stays off in it
+ * until patch_aniso has put the jump in */
+static void pictures_settings(uint64_t game_base, uint64_t lo) {
+  uint64_t cfg_va = agent_sym("g_filter_cfg"), entry_va = agent_sym("aniso_entry");
+  if (!cfg_va || !entry_va) {
+    say("pictures: the agent has no g_filter_cfg or aniso_entry: none of it");
+    return;
+  }
+  struct a_filter_cfg c = {0, 0, 0, 0, 0};
+  c.sharp = (float)clampd(read_setting("sharpen.txt"), 0, 1);
+  double fx = read_setting("fxaa.txt"); /* 0 to 1; 2: the quality form, all of it */
+  c.fxaa = (float)clampd(fx, 0, 1), c.fxaa_q = fx >= 2;
+  double a = read_setting("aniso.txt");
+  g_aniso_ratio = a >= 16 ? 4 : a >= 8 ? 3 : a >= 4 ? 2 : a >= 2 ? 1 : 0;
+  c.aniso_back = g_aniso_back = game_base + ANISO_AT + 15;
+  memcpy(g_mirror + cfg_va - lo, &c, sizeof c);
+  g_aniso_entry = g_aniso_ratio && game_base ? g_base + entry_va - lo : 0;
+  g_aniso_ratio_at = g_base + cfg_va - lo + offsetof(struct a_filter_cfg, aniso);
+  if (c.sharp > 0 || c.fxaa > 0 || g_aniso_ratio)
+    say("pictures: sharpened %d%% (sharpen.txt), FXAA %d%% %s(fxaa.txt), anisotropic filtering "
+        "%dx asked for (aniso.txt, 1: off; on only from the game's start)",
+        (int)(c.sharp * 100 + 0.5f), (int)(c.fxaa * 100 + 0.5f), c.fxaa_q ? "quality " : "",
+        1 << g_aniso_ratio);
+}
+
+/* aniso.txt: a jump to the agent's aniso_entry over the start of the game's setSamplers (agent
+ * aniso.c), at the entry point; the bytes are checked against the stock build's first */
+static void patch_aniso(pid_t pid) {
+  uint64_t base = eboot_mapbase(pid), cur[2] = {0, 0};
+  if (!g_aniso_entry || !base)
+    return;
+  if (base + ANISO_AT + 15 != g_aniso_back) { /* not where the agent was told it goes back to */
+    say("aniso: the game moved (0x%lx, 0x%lx): off", (unsigned long)base,
+        (unsigned long)g_aniso_back);
+    return;
+  }
+  /* push rbp, r15, r14, r13, r12, rbx; movsxd r9, esi; test ecx, ecx; (je) */
+  static const uint64_t was[2] = {0x4155415641574155ull, 0x0fc985ce634c5354ull};
+  if (kernel_proc_copyout(pid, base + ANISO_AT, cur, 16) != 0 || cur[0] != was[0] ||
+      cur[1] != was[1]) {
+    say("aniso: 0x%x holds 0x%lx 0x%lx, not the stock build's: off", ANISO_AT,
+        (unsigned long)cur[0], (unsigned long)cur[1]);
+    return;
+  }
+  /* the ratio first (the agent's aniso.c reads it), then jmp [rip+0]; the address; int3; the je's
+   * first byte as it was */
+  uint8_t now[16] = {0xff, 0x25, 0, 0, 0, 0};
+  memcpy(now + 6, &g_aniso_entry, 8);
+  now[14] = 0xcc, now[15] = 0x0f;
+  if (kernel_proc_copyin(pid, &g_aniso_ratio, g_aniso_ratio_at, 4) != 0 ||
+      kernel_proc_copyin(pid, now, base + ANISO_AT, 16) != 0) {
+    uint32_t off = 0;
+    kernel_proc_copyin(pid, &off, g_aniso_ratio_at, 4);
+    say("aniso: writing the game failed: off");
+    return;
+  }
+  say("aniso: the game's samplers go through the agent (0x%lx)", (unsigned long)g_aniso_entry);
+}
+
 static int load_agent(pid_t pid) {
   const Elf64_Ehdr *eh = (const Elf64_Ehdr *)agent_elf;
   const Elf64_Phdr *ph = (const Elf64_Phdr *)(agent_elf + eh->e_phoff);
@@ -463,6 +602,8 @@ static int load_agent(pid_t pid) {
       hdr->ipd_um = um;
     fclose(ipd);
   }
+  pictures_settings(hdr->game_base, lo);
+  hdr->pads = pad_options();
   if (hdr->gcn && g_gcn.magic == GCN_MAGIC) {
     uint32_t *dst = (uint32_t *)G2M(hdr->gcn);
     dst[0] = g_gcn.magic, dst[1] = g_gcn.dwords, dst[2] = g_gcn.rsrc1_vgprs,
@@ -1590,7 +1731,8 @@ static double read_setting(const char *name) {
   if (!fgets(line, sizeof line, f))
     line[0] = 0;
   fclose(f);
-  return strtod(line, NULL);
+  double v = strtod(line, NULL);
+  return v == v ? v : 0; /* "nan": as if not there */
 }
 
 /* `in` with each of the first three distances times `lod` (1: left as they are), with
@@ -1863,6 +2005,7 @@ static int inject(pid_t pid) {
         uint64_t shadows = patch_scenes(pid); /* before the game reads a scene's settings */
         patch_resolution(pid, shadows);       /* before the game makes a render target */
         patch_frame_rate(pid);
+        patch_aniso(pid);
         pt_detach(pid, 0);
         pt_tid = 0;
         say("agent in at the entry point");
@@ -1887,6 +2030,8 @@ static int inject(pid_t pid) {
     if (rc == 0) {
       say("agent in through the traps (try %d)", tries);
       say("resolution: stock, 1440x1536 (the game had started: its render targets are made)");
+      if (g_aniso_entry)
+        say("aniso: off (the game had started: its samplers are set up)");
       return 0;
     }
     usleep(20000);
