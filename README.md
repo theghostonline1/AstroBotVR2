@@ -48,9 +48,9 @@ Known limits:
   or without updates) is recognised. Other versions and regions are not
   supported yet. If you start one, a notification tells you which copy it
   found.
-- Firmware **13.60, 12.40, 11.60, 11.40, 9.00 and 5.50**, plus **13.20, 12.20,
-  10.01 and 7.61** (not tested on a console yet). 8.40 is almost there: it only needs
-  one more file, see below. [docs/FIRMWARE-11.60.md](docs/FIRMWARE-11.60.md)
+- Firmware **13.60, 13.20, 12.40, 11.60, 11.40, 9.00, 7.61 and 5.50**, plus
+  **13.00, 12.20, 10.60, 10.20, 10.01 and 8.40** (not tested on a console yet).
+  [docs/FIRMWARE-11.60.md](docs/FIRMWARE-11.60.md)
   has what each one needs. Firmware from before PS VR2 came out (like 4.03) doesn't have the
   PS VR2 parts of the system at all, so it can't work there.
 - Only Astro Bot. Other PS VR games each need their own work.
@@ -66,7 +66,7 @@ Known limits:
 
 ## Requirements
 
-- A PS5 on firmware 13.60, 13.20, 12.40, 12.20, 11.60, 11.40, 10.01, 9.00, 7.61 or 5.50, jailbroken, with kstuff (the payload loads
+- A PS5 on firmware 13.60, 13.20, 13.00, 12.40, 12.20, 11.60, 11.40, 10.60, 10.20, 10.01, 9.00, 8.40, 7.61 or 5.50, jailbroken, with kstuff (the payload loads
   fake-signed system libraries into the game) and an ELF payload loader
   (Payload Manager, etaHEN or elfldr on port 9021)
 - Astro Bot Rescue Mission, CUSA12392 v1.00, installed
@@ -134,7 +134,7 @@ the camera and the original PS VR; that's expected. Files copied straight off
 the system with a file manager or most FTP servers come out encrypted and
 can't be used. For another version or region
 of the game, send the `eboot.bin` and `sce_sys/param.sfo` from your dump and the
-notification it shows. Send them to me in a DM on Discord, not in a public channel or an issue.
+notification it shows. Post them in a private thread in #private-support on [Discord](https://discord.gg/PU9Er858Qp), not in a public channel or an issue.
 
 To help test, pick the Tester role and your firmware in Channels & Roles on [Discord](https://discord.gg/PU9Er858Qp), then post in #astrobot-vr2-testing.
 

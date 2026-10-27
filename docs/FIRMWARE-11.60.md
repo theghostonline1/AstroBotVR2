@@ -41,8 +41,9 @@ The agent learns the firmware through its header: the padding word after
 
 ## Older firmware: 5.50, 7.61, 8.40, 9.00, 10.01
 
-The same profile, worked out from dumps people sent. 5.50 and 9.00 have run on
-a console (reported by the people who sent them); 7.61 and 10.01 haven't yet.
+The same profile, worked out from dumps people sent. 5.50, 7.61 and 9.00 have
+run on a console (reported by the people who sent them); 8.40 and 10.01 haven't
+yet.
 
 | | 5.50 | 7.61 | 8.40 | 9.00 | 10.01 |
 |---|---|---|---|---|---|
@@ -51,8 +52,8 @@ a console (reported by the people who sent them); 7.61 and 10.01 haven't yet.
 | libSceVideoOut port lookup / release | `0xe620` / `0xe5e0` | `0xf990` / `0xf950` | `0xfb50` / `0xfb10` | `0x102b0` / `0x10270` | `0x10450` / `0x10410` |
 | libSceVideoOut layout permission | `0x314e4` | `0x35624` | `0x35664` | `0x358c4` | `0x358c4` |
 | libSceVideoOut enhanced-attribute flags | none | none | none | `0x30018`, `0x3001c`, `0x30078` | as 9.00 |
-| AV service layout-handler branch | `0x40d959` | `0x415129` | not yet | `0x4167dd` | `0x417532` |
-| AV service video-mode check | `0x429744` | `0x42c0c4` | not yet | `0x430964` | `0x431b98` |
+| AV service layout-handler branch | `0x40d959` | `0x415129` | `0x4156cd` | `0x4167dd` | `0x417532` |
+| AV service video-mode check | `0x429744` | `0x42c0c4` | `0x42c6e4` | `0x430964` | `0x431b98` |
 
 - Before 9.00, `sceVideoOutEnhancedAttribute` sets only the port's own fields,
   with no globals to put back, so `vo_flags` is 0 there. 9.00 sets three
@@ -76,10 +77,13 @@ a console (reported by the people who sent them); 7.61 and 10.01 haven't yet.
   11.x's `xor eax, eax; jmp` for the video-mode check.
 - 12.20 matches 12.40 byte for byte at every offset and both AV sites; only the
   library builds differ.
-- 13.20 matches 13.60 the same way.
-- The 8.40 AV service file came encrypted, so that profile has no AV sites. On
-  a profile like that, or on any firmware without one, the
-  payload doesn't start: it decrypts the five libraries and
+- 13.20 and 13.00 match 13.60 the same way.
+- 10.20 and 10.60 match 10.01 byte for byte at every offset and both AV sites;
+  only the library builds differ.
+- 8.40's AV service is built like 9.00's (`xor r15d, r15d` and a short jump to
+  the error path that loads `rbx`). Its first dump came encrypted, so the
+  profile had no AV sites until a decrypted copy came in.
+- On any firmware without a profile, the payload doesn't start: it decrypts the five libraries and
   `/SceSysAvControl.elf` into `/data/astrobotvr2/firmware-<version>` and says so
   in a notification, so the files can be sent over.
 

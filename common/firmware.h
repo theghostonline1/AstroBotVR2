@@ -77,7 +77,10 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
       .av_record = 1,
     },
     {
-      /* From Vorenu5's dumps; AV control service encrypted as for 7.61. */
+      /* From Vorenu5's dumps (the AV control service from a second, decrypted dump). Its AV
+       * service's checks are built as on 9.00: the layout gate is a short je made a jmp, and the
+       * video-mode check clears its result (r15d) and leaves through an error path that loads the
+       * stack-guard pointer (rbx) its exit reads. */
       .version = 0x840, .name = "8.40",
       .libs = {
         {"libSceAgcDriver",140720,"fbb27d5a6bf1e8f29d5e511d1a64ddfbe466c0b40ca2ea380aa60a2abaac3297"},
@@ -90,6 +93,10 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
       .hmd_sdk_orig = {0xff,0x25,0xf2,0x70,0x07,0},
       .shader_src_dwords = 3526, .shader_out_dwords = 3878,
       .vo_layout = 0x35664, .vo_lookup = 0xfb50, .vo_release = 0xfb10,
+      .av = {
+        {0x4156cd,2,{0x74,0x2e},{0xeb,0x2e}},
+        {0x42c6e4,5,{0x4c,0x89,0xef,0x4c,0x89},{0x45,0x31,0xff,0xeb,0x16}},
+      },
       .av_record = 1,
     },
     {
@@ -130,6 +137,50 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
         {"libSceHmd2",1870744,"140604a0ea5483a688511c3796389fd72285e1ca0fb2b6a98b81ca053c721912"},
         {"libSceVrTracker2",1378332,"1cf3c43512126ef2bd1bfb0da848af24a82e045743cba0696696509ca546cb2b"},
         {"libSceVideoOut",244500,"2b21600219b829d98f2346c428ec60d48352d34c59b10f5ac9e9834971625b3a"},
+      },
+      .hmd_sdk_plt = 0x112fe0, .hmd_shader_va = 0x190f00,
+      .hmd_sdk_orig = {0xff,0x25,0xda,0x73,0x07,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x358c4, .vo_lookup = 0x10450, .vo_release = 0x10410,
+      .vo_flags = {0x30018,0x3001c,0x30078,0x30078,0x30078},
+      .av = {
+        {0x417532,2,{0x74,0x2e},{0xeb,0x2e}},
+        {0x431b98,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
+      },
+      .av_record = 1,
+    },
+    {
+      /* From GametimeUK's dumps. Every offset and both AV sites match 10.01 byte for byte; only
+       * the library builds differ. */
+      .version = 0x1020, .name = "10.20",
+      .libs = {
+        {"libSceAgcDriver",174096,"fc032762c63dea429771a9d50b28136328fb73b32a9f2d0fd430e19c766eda4f"},
+        {"libSceAgc",366584,"4a8e237cfb418a4046603c5ef327f6e4ecf18ef82932c01f1e58bb782f233aab"},
+        {"libSceHmd2",1870744,"6ffd3e348b77985a5c086d0231c76ae69c04f1ac962bfa19267582590d5d4989"},
+        {"libSceVrTracker2",1378332,"d89cf984b3a1f0481d7a0992d7230900f0825be8b96b5414ee98f8b230f6c4b1"},
+        {"libSceVideoOut",244500,"ec49cbb715c7b3a8abbdf0167ae3fb4c65968d411bb9c59206db2c768c7a3034"},
+      },
+      .hmd_sdk_plt = 0x112fe0, .hmd_shader_va = 0x190f00,
+      .hmd_sdk_orig = {0xff,0x25,0xda,0x73,0x07,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x358c4, .vo_lookup = 0x10450, .vo_release = 0x10410,
+      .vo_flags = {0x30018,0x3001c,0x30078,0x30078,0x30078},
+      .av = {
+        {0x417532,2,{0x74,0x2e},{0xeb,0x2e}},
+        {0x431b98,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
+      },
+      .av_record = 1,
+    },
+    {
+      /* From Micael Azevedo's dumps. Same layout as 10.01 and 10.20 (every offset and both AV
+       * sites checked); only the library builds differ. */
+      .version = 0x1060, .name = "10.60",
+      .libs = {
+        {"libSceAgcDriver",174096,"985b4f7910e806defcb13966c783ce2abe347b1453d17d3076a3d215dd2d8e45"},
+        {"libSceAgc",366584,"72c5367fbf73f46a593cc15a8f308f5b1334af35c840d4232e6cd44b38d43587"},
+        {"libSceHmd2",1870744,"db68ffb98905b08534ffeb927d9317cc9cd46ba920c5cc61edd69e5b2222b64a"},
+        {"libSceVrTracker2",1378332,"828a8201e40124e89a9cb0574f4b2b118982168d37bdf0218d93904d6e48ca91"},
+        {"libSceVideoOut",244500,"8564bebf184a96e009dac0eadd628f8bce6973fd3203d6dcdefcb75e6b44b9a6"},
       },
       .hmd_sdk_plt = 0x112fe0, .hmd_shader_va = 0x190f00,
       .hmd_sdk_orig = {0xff,0x25,0xda,0x73,0x07,0},
@@ -230,6 +281,28 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
       .av = {
         {0x41735b,6,{0x0f,0x84,0xfd,0,0,0},{0x66,0x0f,0x1f,0x44,0,0}},
         {0x431eb8,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
+      },
+      .av_record = 1,
+    },
+    {
+      /* From deadhead's dumps. Every offset and both AV sites match 13.20 and 13.60 byte for
+       * byte; only the library builds differ. No libSceVrHand dump yet. */
+      .version = 0x1300, .name = "13.00",
+      .libs = {
+        {"libSceAgcDriver",174736,"6f1736fce45fbbceeda58bd2ff472567ec43e6a013680ad984abb9c2d0c629b1"},
+        {"libSceAgc",383048,"35d0faf8f783124ab08540c365b981275c0fc6489879492050379aa6a9ef6286"},
+        {"libSceHmd2",853624,"8c4619b9b9b3a9740fbb5b5d2ab7e3c249ba757da18522cac2a5f6e79b8ba9bb"},
+        {"libSceVrTracker2",1411164,"68c93be463b75069c4b8ee3c64dec11df067520af6d0544246ce2c9bdfa09b77"},
+        {"libSceVideoOut",244964,"3e5539c91df22b2290eff8e31a60b3d9dbaf2a7a65381cd45db2cfb2e8735860"},
+      },
+      .hmd_sdk_plt = 0x67a30, .hmd_shader_va = 0x9cf00,
+      .hmd_sdk_orig = {0xff,0x25,0x82,0xc8,0x02,0},
+      .shader_src_dwords = 3501, .shader_out_dwords = 3853,
+      .vo_layout = 0x358d4, .vo_lookup = 0x10400, .vo_release = 0x103c0,
+      .vo_flags = {0x3007c,0x30018,0x30080,0x30084,0x30088},
+      .av = {
+        {0x41739b,6,{0x0f,0x84,0xfd,0,0,0},{0x66,0x0f,0x1f,0x44,0,0}},
+        {0x431ed8,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
       },
       .av_record = 1,
     },
