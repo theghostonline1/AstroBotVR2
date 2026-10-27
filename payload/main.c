@@ -2254,6 +2254,14 @@ int main(void) {
     return 1;
   }
   say("firmware %s", g_fw->name);
+  if (!g_fw->hand.name) {
+    /* hand tracking is added per firmware from its libSceVrHand: save it once, and say so once */
+    char dir[64];
+    snprintf(dir, sizeof dir, OUT_DIR "/firmware-%x.%02x", fw >> 8, fw & 0xff);
+    if (dump_hand(dir) == 0)
+      notify("Hand tracking isn't on firmware %s yet. Send %s/libSceVrHand.sprx to theghostonline to get it added.",
+             g_fw->name, dir);
+  }
   if (prepare(OUT_DIR, g_fw) != 0 || load_gcn(OUT_DIR, &g_gcn, g_gcn_code, GCN_MAX_DWORDS) != 0) {
     notify("AstroBotVR2: the PS VR2 files couldn't be built. Details in " OUT_DIR "/agent.log.");
     return 1;

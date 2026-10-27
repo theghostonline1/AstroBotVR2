@@ -19,3 +19,6 @@ int load_gcn(const char *dir, struct gcn_file *h, unsigned *code, unsigned cap);
 /* Firmware without a complete profile: decrypts the files a profile is made from into <dir>
  * (the five libraries and the AV control service). Returns how many of the six were saved. */
 int dump_firmware(const char *dir);
+/* On a firmware without hand tracking yet: saves its libSceVrHand once, decrypted, into dir.
+ * 0 when saved now, 1 when it was already there, -1 when it couldn't be saved. */
+int dump_hand(const char *dir);

@@ -197,32 +197,53 @@ int prepare(const char *dir, const struct astro_firmware *fw) {
   return 0;
 }
 
+/* Saves src decrypted as dir/<its name>; 0 when saved. */
+static int dump_lib(const char *src, const char *dir) {
+  char path[256];
+  int fd = open(src, O_RDONLY);
+  char *elf = 0;
+  uint64_t size = 0;
+  int rc = fd < 0 ? -1 : decrypt_self(fd, &elf, &size);
+  if (fd >= 0)
+    close(fd);
+  snprintf(path, sizeof path, "%s/%s", dir, strrchr(src, '/') + 1);
+  int ok = rc == 0 && elf && write_file(path, elf, size) == 0;
+  if (!ok)
+    say("dump: %s not saved (%d, errno %d)", src, rc, errno);
+  if (elf)
+    munmap(elf, size);
+  return ok ? 0 : -1;
+}
+
+#define VRHAND_LIB "/system/common/lib/libSceVrHand.sprx"
+
 int dump_firmware(const char *dir) {
   static const char *const src[] = {
       "/system/common/lib/libSceAgcDriver.sprx", "/system/common/lib/libSceAgc.sprx",
       "/system/common/lib/libSceHmd2.sprx",      "/system/common/lib/libSceVrTracker2.sprx",
       "/system/common/lib/libSceVideoOut.sprx",  "/SceSysAvControl.elf",
   };
-  char path[256];
   int saved = 0;
   mkdir(dir, 0777);
-  for (unsigned i = 0; i < sizeof src / sizeof src[0]; i++) {
-    int fd = open(src[i], O_RDONLY);
-    char *elf = 0;
-    uint64_t size = 0;
-    int rc = fd < 0 ? -1 : decrypt_self(fd, &elf, &size);
-    if (fd >= 0)
-      close(fd);
-    snprintf(path, sizeof path, "%s/%s", dir, strrchr(src[i], '/') + 1);
-    if (rc != 0 || !elf || write_file(path, elf, size) != 0)
-      say("dump: %s not saved (%d, errno %d)", src[i], rc, errno);
-    else
-      saved++;
-    if (elf)
-      munmap(elf, size);
-  }
+  for (unsigned i = 0; i < sizeof src / sizeof src[0]; i++)
+    saved += dump_lib(src[i], dir) == 0;
   say("dump: %d of 6 files saved in %s", saved, dir);
+  /* not needed for a profile, but hand tracking can be added from it */
+  dump_lib(VRHAND_LIB, dir);
   return saved;
+}
+
+int dump_hand(const char *dir) {
+  char path[256];
+  struct stat st;
+  snprintf(path, sizeof path, "%s/libSceVrHand.sprx", dir);
+  if (stat(path, &st) == 0)
+    return 1;
+  mkdir(dir, 0777);
+  if (dump_lib(VRHAND_LIB, dir) != 0)
+    return -1;
+  say("dump: %s saved for hand tracking", path);
+  return 0;
 }
 
 int load_gcn(const char *dir, struct gcn_file *h, unsigned *code, unsigned cap) {

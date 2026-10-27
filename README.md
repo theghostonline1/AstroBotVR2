@@ -60,7 +60,7 @@ Known limits:
   spot (see Controls).
 - Hand tracking is on firmware **13.60** and **12.40** only for now. On other
   firmware the controller stays at its fixed spot and only its rotation is
-  live, like before.
+  live, like before. Each firmware needs one file to get it, see below.
 - When the game shows its pause menu, the TV shows the headset view rather
   than the 2D menu a PS4 put on the TV.
 
@@ -135,6 +135,11 @@ the system with a file manager or most FTP servers come out encrypted and
 can't be used. For another version or region
 of the game, send the `eboot.bin` and `sce_sys/param.sfo` from your dump and the
 notification it shows. Post them in a private thread in #private-support on [Discord](https://discord.gg/PU9Er858Qp), not in a public channel or an issue.
+
+Hand tracking is added per firmware too. On a supported firmware that doesn't
+have it yet, the payload saves
+`/data/astrobotvr2/firmware-<your firmware>/libSceVrHand.sprx` once and tells
+you. Send that file the same way.
 
 To help test, pick the Tester role and your firmware in Channels & Roles on [Discord](https://discord.gg/PU9Er858Qp), then post in #astrobot-vr2-testing.
 
