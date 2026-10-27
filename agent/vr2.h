@@ -21,6 +21,11 @@ int gen1_upload_shader(void);
 void gen1_note_game_tsharp(const u32 *t);
 int gen1_queue_ready(void);
 u32 gen1_refreshes(void);
+u64 gen1_last_flip(void); /* when Hmd2 last flipped the headset (us) */
+u32 gen1_last_built(u32 *frame); /* Hmd2's builds so far, and the frame the newest took */
+/* hooks.c: the hand-off (vr2.c) passed a frame too late for its refresh; the next honoured
+ * frame timer arm aims a refresh later, and counts the releases */
+extern volatile u32 g_late_pass, g_release_n;
 int gen1_submit_acb(const u32 *cb, u32 ndw);
 extern volatile u32 g_display_pitch; /* set by ps5compat.c for the linear headset buffers */
 
@@ -29,6 +34,11 @@ void ps5compat_install(const int handles[NLIBS]);
 void ps5compat_mark_thread(void);
 void ps5compat_allow_vr_layout(void);
 void ps5compat_install_hand(int handle);
+
+/* hooks.c, at 120 fps */
+void hooks_wake(void);         /* the vblank thread woken: Hmd2 flipped */
+void hooks_flip(u32 flip_arg); /* Hmd2 flipped, showing this frame of vr2.c's */
+void vr2_frame_ready(void);    /* vr2.c: the game handed a frame over */
 
 /* hand.c: PS VR2 hand tracking (libSceVrHand) */
 void hand_start(void); /* hand_palm() is in vr.h */

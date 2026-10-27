@@ -76,3 +76,8 @@ sceVideoOutAddFlipEvent
 # the scene files: the payload's copies where it made them (shadows.txt, lod.txt)
 sceFiosFHOpenWithMode
 sceFiosFileExistsSync
+# 120 fps: the game's frame timer and its GPU work's submits (hooks.c)
+sceKernelAddHRTimerEvent
+sceKernelDeleteHRTimerEvent
+sceGnmSubmitCommandBuffers
+sceGnmSubmitAndFlipCommandBuffers

@@ -80,3 +80,4 @@ libSceVrHand.sprx        sceVrHandFinalize
 libSceVrHand.sprx        sceVrHandStart
 libSceVrHand.sprx        sceVrHandStop
 libSceVrHand.sprx        sceVrHandGetResult
+libkernel.sprx           sceKernelCreateEqueue

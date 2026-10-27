@@ -242,8 +242,9 @@ its two eye textures (the game renders into three fixed pairs, registered
 once as the VR port's buffers), the pose it was rendered for, its field of
 view and the part of the texture it covers (all of it: the game draws its
 scene at a size that follows the GPU load, then copies it into the 1440x1536
-eye pictures). Hmd2 reprojects it to the latest head pose: at 90 Hz each frame
-once, at 120 Hz (`framerate.txt` saying `60`) each frame twice.
+eye pictures). Hmd2 reprojects it to the latest head pose: at 120 and 90 fps
+each frame once, at the game's own 60 (`framerate.txt` saying `60`) each
+frame twice.
 
 **Pacing.** On PS VR the game timed itself on 120 Hz vblank events from its
 main video output, which the PS VR reprojection flipped. On a PS5 that
@@ -256,12 +257,12 @@ of its own at 120 Hz drifted from the headset, which dropped a frame every
 several seconds.
 
 **90 fps.** The game goes on to its next frame after two of those events. At
-90 fps (the default; `framerate.txt` says `60` for the above) Hmd2 is put in
-its 90 Hz mode (`sceHmd2ReprojectionEnableVrMode` takes two modes, `0x2000f`
-for 120 Hz and `0x2000c` for 90), its render config at full rate, and the
-event is raised twice each refresh, the second half way, so the game draws a
-frame for every refresh. Its time, counted in sixtieths, would then run half
-as fast again: each frame the agent writes the time its frames take where the
+90 fps (`framerate.txt` says `90`; `60` for the above) Hmd2 is put in its
+90 Hz mode (`sceHmd2ReprojectionEnableVrMode` takes two modes, `0x2000f` for
+120 Hz and `0x2000c` for 90), its render config at full rate, and the event
+is raised twice each refresh, the second half way, so the game draws a frame
+for every refresh. Its time, counted in sixtieths, would then run half as
+fast again: each frame the agent writes the time its frames take where the
 game keeps its frame rate, time step and step in microseconds (`0x16688a8`,
 `0x16688b0`, `0x16688b8` from its image base), exactly one refresh where frames
 come steadily, as AstroQuest's PC version does. The payload also patches the
@@ -269,6 +270,54 @@ game's physics step (its bodies are stepped with the time step they were sent
 with) and the soccer robots' frame counting (in the console's sixtieths), both
 as AstroQuest found them. If Hmd2 refuses the 90 Hz mode and takes the 120 Hz
 one, the agent goes back to 60 fps and the game's own sixtieth.
+
+**120 fps (the default).** At a frame for every refresh of the headset's own
+120 Hz, three things the game does for PS VR stood in the way. Each was found
+by measuring on the console (a timeline of every game thread's waits, the
+GPU's work per frame, which frame each refresh showed) rather than guessed,
+and each is changed in `hooks.c`:
+
+- *The frame timer.* The game's hand-over thread (`Hmd::ReproThread`) re-arms a
+  3 ms timer on its VR event queue at every wake, and its draw thread submits a
+  frame's GPU work on the second fire after the one before: the first fire
+  begins the frame on the main thread, the second submits it. On PS VR that
+  gave two fires per 16.7 ms frame; at 120 Hz it threw away 3 ms of every
+  8.34 before the GPU started, and the game's GPU work takes 6-7 ms in busy
+  scenes. The agent hooks the timer call (`sceKernelAddHRTimerEvent`) and gives
+  the delay itself: 300 us until the first fire after a submit, and for the
+  arm after that first fire the delay that has the frame done 1.5 ms before
+  the first refresh it can make, from the longest GPU time of its last 16 frames
+  (first command buffer to GPU-done event) and the time the frame in flight has
+  taken so far; about five arms a frame in all. Busy scenes start at once;
+  light scenes start late enough that no frame is done early, which would be
+  two for one refresh and one never shown. The same busy spot went from 80-107
+  fps with 250-400 repeated refreshes every 10 s to 119-120 fps with 3-10, at
+  the same GPU and CPU load; with the same four minutes of play replayed on the
+  console, 0 frames shown twice or never over 21,580 refreshes in a busy stage.
+  `frametimer.txt` saying `0` keeps the game's own timer.
+- *The wakes.* The game hands a finished frame over only when woken by a
+  refresh event, and needs two wakes after a refresh to do it (the first sees
+  the frame shown). It gets one wake right after each flip, in its next wait,
+  and one when its own GPU-done event (its graphics EOP, on the same queue)
+  arrives, so a frame is handed over within microseconds of being drawn. No
+  other events: a grid of them re-armed the timer.
+- *The count.* The game paces on the refresh count in the flip status. Only
+  the flip's own event advances the count, time and timestamp; the two wakes
+  above are events alone. The vblank thread itself is woken by Hmd2's flip
+  (`gen1.c`) instead of polling, so the flip's event follows it within
+  microseconds, and the hand-off thread (`vr2.c`) is woken by the game's
+  handover, so a frame reaches Hmd2 within 0.1 ms, and passes frames in order,
+  one a refresh: Hmd2 builds each refresh
+  just after the flip before, from the newest frame passed by then, so a frame
+  passed too late for a refresh is held back until that build and the frame
+  after next is aimed a refresh later, which has frames passed before their
+  flips again (without that, every frame after the first late one was held, a
+  refresh of latency for good). The TV mirror flips at the TV's own 60 a second. The time step snaps to a
+  whole number of refreshes (up to three) within 10% while the game's time
+  debt is small, else follows the frames.
+
+Every 10 s the log says how many frames the game handed over and how many
+Hmd2 showed, showed again or never showed; the aim is 1199, 0, 0.
 
 ## 7. The TV
 

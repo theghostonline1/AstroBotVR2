@@ -143,7 +143,61 @@ static s32 h_sceHmdReprojectionSetOutputMinColor(float r, float g, float b) {
 }
 
 static void *vblank_thread(void *arg);
-static void raise_vblank(u32 k, int shown);
+static void raise_vblank(u32 k, int shown, int counted);
+static int vbl_sleep(u64 until, int on_flip);
+
+/* ---- 120 fps (framerate.txt, the default) ----
+ * At a frame a refresh of PS VR2's 120 Hz, three things the game does on PS VR stand in the way,
+ * all measured on the console:
+ *  - Its hand-over thread (Hmd::ReproThread) re-arms a 3 ms timer at every wake and its draw
+ *    thread submits a frame's GPU work on the second fire after the one before (the first begins
+ *    the frame). On PS VR, two fires a 16.7 ms frame; here 3 ms of every 8.34 lost before the
+ *    GPU starts, which takes 6-7 ms in busy scenes. The timer's delay is given instead: the
+ *    floor for the first fire, and for the second one that has the frame done JIT_MARGIN before
+ *    the first refresh it can make, from the longest of its last JIT_RING frames' GPU times
+ *    (first command buffer to GPU-done event) and the time the frame in flight has taken so far
+ *    (busy scenes: at once; light ones: late enough that no frame is done early, which with the
+ *    next would be two for one refresh and one never shown). Frames reach Hmd2 in order, one a
+ *    refresh (vr2.c). frametimer.txt saying 0 leaves the game's own.
+ *  - It hands a finished frame over only on a refresh event, and needs two wakes after a
+ *    refresh to hand one over: a wake follows each flip in its next wait, and one follows its
+ *    own GPU-done event (its graphics EOP on the same queue), so the handover is at once.
+ *  - It paces on the refresh count: only the flip's event is counted and timed in the flip
+ *    status; the other two are wakes alone. */
+static int at_120(void) { return astro_hdr.frame_pace == 1 && astro_hdr.refresh_hz != 90; }
+#define PERIOD_120 8341 /* us: 119.88 Hz */
+/* the vblank thread's own queue, woken as Hmd2 flips (gen1.c): its refresh event follows the
+ * flip within microseconds, where polling every 200 us had it 0.2-0.7 ms late */
+static void *volatile g_wake_eq;
+#define WAKE_FLIP 2
+void hooks_wake(void) {
+  void *eq = g_wake_eq;
+  if (eq)
+    sceKernelTriggerUserEvent(eq, WAKE_FLIP, 0);
+}
+__attribute__((used)) volatile u32 g_frame_timer = 1; /* 0: the game's own 3 ms (frametimer.txt) */
+#define JIT_MARGIN 1500 /* Hmd2 takes a frame up to ~0.15 ms before the flip (measured) */
+#define JIT_FLOOR 300
+#define JIT_RING 16
+static u32 g_gpu_ring[JIT_RING], g_gpu_i;      /* the last frames' GPU time, first submit -> GPU done */
+static volatile u32 g_fires_since_submit;      /* the game's frame timer, since its last submit */
+static volatile u64 g_first_sub;               /* the frame's first command buffer; 0 once handed over */
+static volatile u64 g_last_eop;                /* the game's last GPU-done event (the handover waits
+                                                  for a wake after it) */
+static volatile u32 g_timer_pending;           /* an arm since the game's last delete: only the first
+                                                  is honoured (measured: every fire came from it) */
+volatile u32 g_late_pass, g_release_n;         /* vr2.c's late pass; frames aimed a refresh later */
+static volatile u32 g_shown, g_repeated;       /* Hmd2's flips: a new frame, the same one again */
+
+/* Hmd2 flipped the headset (gen1.c): the vblank thread's wake, and what the flip shows */
+void hooks_flip(u32 flip_arg) {
+  static u32 last;
+  if (flip_arg == last)
+    g_repeated++;
+  else
+    g_shown++, last = flip_arg;
+  hooks_wake();
+}
 
 static s32 h_sceHmdReprojectionSetUserEventEnd(void *eq, s32 id) {
   LOG("hmd: ReprojectionSetUserEventEnd(eq %p, id %d)", eq, id);
@@ -154,8 +208,9 @@ static s32 h_sceHmdReprojectionSetUserEventEnd(void *eq, s32 id) {
   return 0;
 }
 
-/* Starts the agent's threads once there is something for them to do (also after a hot swap,
- * where the game set its events up with the previous agent). Called from frequent hooks. */
+/* Starts the agent's threads once there is something for them to do (the payload adopts an
+ * agent already in a running game rather than putting a new one in). Called from frequent
+ * hooks. */
 void agent_tick(void) {
   static volatile u32 vblank_started;
   if (g_vr.end_eq && !vblank_started && once(&vblank_started)) {
@@ -234,7 +289,12 @@ static void game_time_step(u64 now) {
     double refresh = (astro_hdr.refresh_hz == 90 ? 90 : 120) / 1.001;
     double period = 1.0 / refresh, whole = (double)(u32)(g_step.average * refresh + 0.5) * period;
     double off = g_step.average - whole;
-    if (whole > 0 && whole <= 3 * period && (off < 0 ? -off : off) < 0.04 * period &&
+    /* At 120 Hz the handovers come a millisecond or so either side of the refreshes that show
+     * them: within 10% of a whole number of refreshes the step is that, where 4% left 5-10% of
+     * frames with a step off by more than 0.5 ms (and 25% ran the game at 80% of its speed when
+     * frames averaged 9-10 ms). */
+    double near = astro_hdr.refresh_hz == 90 ? 0.04 : 0.10;
+    if (whole > 0 && whole <= 3 * period && (off < 0 ? -off : off) < near * period &&
         (g_step.owed < 0 ? -g_step.owed : g_step.owed) < period / 2)
       g_step.step = whole, g_step.owed = 0, g_step.held++;
   }
@@ -261,9 +321,20 @@ void game_time_stock(void) {
   }
 }
 
-static void game_time_report(void) {
+static void game_time_report(u32 handed) {
   if (astro_hdr.frame_pace != 1 || !g_step.frames)
     return;
+  { /* the health of the pace: what Hmd2's flips showed */
+    u32 shown = g_shown, again = g_repeated;
+    g_shown = g_repeated = 0;
+    u32 gpu = 0;
+    for (int i = 0; i < JIT_RING; i++)
+      if (g_gpu_ring[i] > gpu)
+        gpu = g_gpu_ring[i];
+    LOG("hmd: %u frames handed over, %u shown, %u shown again, %u never shown; the game's GPU "
+        "up to %u.%u ms a frame lately",
+        handed, shown, again, handed > shown ? handed - shown : 0, gpu / 1000, gpu / 100 % 10);
+  }
   LOG("hmd: a frame a refresh: frames take %u.%u ms, the time step %u.%u ms, the game ran at "
       "%u%% of its speed (%u%% left to count sixtieths)",
       (u32)(g_step.real / g_step.frames * 1e3), (u32)(g_step.real / g_step.frames * 1e4) % 10,
@@ -290,7 +361,7 @@ static s32 h_sceHmdReprojectionStart(const struct hmd_reprojection_param *p,
     else if (now - since >= 10000000) {
       u32 d = n - n0;
       LOG("hmd: the game drew %u frames in the last 10 s (%u.%u a second)", d, d / 10, d % 10);
-      game_time_report();
+      game_time_report(d);
       since = now, n0 = n;
     }
   }
@@ -313,6 +384,14 @@ static s32 h_sceHmdReprojectionStart(const struct hmd_reprojection_param *p,
         ts->orientation[3], ts->timestamp, ts->user_frame_number);
   }
   vr_submit_frame(p, ts, flip_arg);
+  { /* 120 fps: the frame's GPU time, its first command buffer to its GPU-done event (or to now,
+       without one in between), for the frame timer */
+    u64 fs = g_first_sub, t = now_us(), eop = g_last_eop;
+    g_first_sub = 0;
+    if (fs && t > fs && t - fs < 50000)
+      g_gpu_ring[g_gpu_i++ % JIT_RING] = (u32)((eop > fs && eop < t ? eop : t) - fs);
+  }
+  vr2_frame_ready(); /* the hand-off thread (vr2.c) passes it to Hmd2 at once */
   /* The PS VR reprojection zeroes the label of every frame older than the newest once it is
    * done with it (libSceHmd sub_fff0); the game waits for that before reusing an eye buffer. */
   static u64 *last_label;
@@ -343,6 +422,12 @@ static void *vblank_thread(void *arg) {
     int a = scePthreadSetaffinity ? scePthreadSetaffinity(self, 0x70) : -1;
     int pr = scePthreadSetprio ? scePthreadSetprio(self, 256) : -1;
     LOG("vblank: on cores 0x70 (0x%x), priority 256 (0x%x)", a, pr);
+    void *eq = 0;
+    int c = sceKernelCreateEqueue ? sceKernelCreateEqueue(&eq, "AstroBotVR2 vblank") : -1;
+    int e = c == 0 ? sceKernelAddUserEventEdge(eq, WAKE_FLIP) : -1;
+    if (c == 0 && e == 0)
+      g_wake_eq = eq;
+    LOG("vblank: woken by Hmd2's flips (0x%x, 0x%x)", c, e);
   }
   u64 next_ns = now_us() * 1000, last_sync = 0;
   u32 seen = gen1_refreshes(), locked = 0, switches = 0;
@@ -356,7 +441,7 @@ static void *vblank_thread(void *arg) {
      * to 71 minutes, no refresh events, the game frozen waiting for one) */
     u64 now0 = now_us();
     if (locked && last_sync + doze > now0)
-      sceKernelUsleep((u32)(last_sync + doze - now0));
+      vbl_sleep(last_sync + doze, 1);
     u64 t0 = now_us();
     int synced = 0;
     for (u64 t = t0; t - t0 < (locked ? 6000 : 1000); t = now_us()) {
@@ -365,7 +450,7 @@ static void *vblank_thread(void *arg) {
         seen = r, synced = 1;
         break;
       }
-      sceKernelUsleep(locked ? 200 : 500);
+      vbl_sleep(t + (locked ? 200 : 500), 1);
     }
     if (synced != (int)locked) {
       locked = synced;
@@ -379,7 +464,7 @@ static void *vblank_thread(void *arg) {
       next_ns += 1001000000ull / hz; /* ns */
       u64 t = now_us(), next = next_ns / 1000;
       if (next > t)
-        sceKernelUsleep((u32)(next - t));
+        vbl_sleep(next, 0);
       else if (t - next > 100000)
         next_ns = t * 1000;
     }
@@ -388,22 +473,57 @@ static void *vblank_thread(void *arg) {
       LOG("status: %u refreshes, %u frames from the game, %u tracker reads", k + 1,
           g_vr.frames_in, g_vr.tracker_reads);
     u64 at = now_us();
-    raise_vblank(k, 1);
+    raise_vblank(k, 1, 1);
     /* The game goes on to its next frame after two refreshes of its PS VR. At 90 fps
      * (framerate.txt) its PS VR refreshes twice for each of the headset's, as AstroQuest's
-     * emulated headset does at a pace of one (videoout/driver.cpp): the second half way. */
-    if (astro_hdr.frame_pace == 1) {
-      u64 half = at + period / 2, t = now_us();
-      if (half > t)
-        sceKernelUsleep((u32)(half - t));
-      raise_vblank(k, 0);
+     * emulated headset does at a pace of one (videoout/driver.cpp): the second half way. At
+     * 120 fps nothing more here: the wakes it needs come in its own waits (h_sceKernelWaitEqueue). */
+    if (astro_hdr.frame_pace == 1 && !at_120()) {
+      u64 half = at + period / 2;
+      vbl_sleep(half, 0);
+      raise_vblank(k, 0, 1);
     }
   }
   return 0;
 }
 
-/* a refresh of the game's PS VR; `shown`: one of the headset's, where the newest frame is shown */
-static void raise_vblank(u32 k, int shown) {
+/* the vblank thread's sleep until `until` (us), ended early by Hmd2's flip where `on_flip`
+ * (returns 1 then) */
+static int vbl_sleep(u64 until, int on_flip) {
+  for (;;) {
+    u64 t = now_us();
+    if (t >= until)
+      return 0;
+    void *eq = g_wake_eq;
+    if (!eq) {
+      sceKernelUsleep((u32)(until - t));
+      return 0;
+    }
+    u8 ev[2][32];
+    int out = 0;
+    u32 timo = (u32)(until - t);
+    int rc = sceKernelWaitEqueue(eq, ev, 2, &out, &timo);
+    static u32 spurious; /* returns with nothing, in a row */
+    if (out <= 0) {
+      if (until - t > 200 && now_us() - t < 50 && ++spurious >= 3) {
+        /* neither a flip nor the timeout: the wait doesn't work here, sleep as before */
+        LOG("vblank: the wait returned 0x%x at once: sleeping instead", rc);
+        g_wake_eq = 0;
+      }
+      continue;
+    }
+    spurious = 0;
+    int flipped = 0;
+    for (int i = 0; i < out && i < 2; i++)
+      flipped |= *(u64 *)ev[i] == WAKE_FLIP;
+    if (flipped && on_flip)
+      return 1;
+  }
+}
+
+/* a refresh of the game's PS VR; `shown`: one of the headset's, where the newest frame is shown;
+ * `counted`: a refresh in the flip status (at 120 fps the flip's event only; the others wakes) */
+static void raise_vblank(u32 k, int shown, int counted) {
   if (g_vr.vbl_eq) {
     /* As the PS VR reprojection at half rate: a frame is shown for two refreshes, then the
      * newest one the game handed over; at 90 fps for one of the headset's. */
@@ -415,11 +535,13 @@ static void raise_vblank(u32 k, int shown) {
       g_vr.vbl_flip_arg = g_vr.frame[w & 3].flip_arg;
       shown_for = 0;
     }
-    u32 lo, hi;
-    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-    g_vr.vbl_tsc = ((u64)hi << 32) | lo;
-    g_vr.vbl_time = now_us();
-    g_vr.vbl_count++;
+    if (counted) {
+      u32 lo, hi;
+      __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+      g_vr.vbl_tsc = ((u64)hi << 32) | lo;
+      g_vr.vbl_time = now_us();
+      __atomic_fetch_add(&g_vr.vbl_count, 1, __ATOMIC_RELAXED); /* also from the game's threads */
+    }
     sceKernelTriggerUserEvent(g_vr.vbl_eq, VBL_USER_ID, 0);
   }
   if (g_vr.end_eq) {
@@ -458,19 +580,132 @@ static s32 h_sceVideoOutAddVblankEvent(void *eq, s32 vo, void *udata) {
   return CALL_ORIG(s32(*)(void *, s32, void *), sceVideoOutAddVblankEvent, eq, vo, udata);
 }
 
+/* 120 fps: the game's hand-over thread waits for a refresh event right after it has seen the
+ * flip; a frame finished before the flip is handed over on this second wake */
+static void wake_after_flip(void) {
+  u64 flip = gen1_last_flip();
+  static u64 given;
+  if (flip && flip != given && now_us() - flip < 1500) {
+    given = flip;
+    raise_vblank(0, 0, 0);
+  }
+}
+
+#define EVFILT_GRAPHICS_CORE_ (-14)
+#define EVFILT_HRTIMER_ (-15)
+#define GFX_EOP_IDENT 0x40 /* kEqEventGfxEop: the game's GPU-done event */
+#define FRAME_TIMER_IDENT 4 /* the game's frame timer */
+
 static s32 h_sceKernelWaitEqueue(void *eq, u8 *ev, s32 num, s32 *out, u32 *timo) {
+  int vbl = eq && eq == g_vr.vbl_eq;
+  if (vbl && at_120())
+    wake_after_flip();
   s32 rc = CALL_ORIG(s32(*)(void *, u8 *, s32, s32 *, u32 *), sceKernelWaitEqueue, eq, ev, num, out,
                      timo);
-  if (rc == 0 && eq && eq == g_vr.vbl_eq && ev && out)
+  int echo = 0;
+  if (rc == 0 && vbl && ev && out)
     for (s32 i = 0; i < *out; i++) {
       u8 *e = ev + (u64)i * 32; /* struct kevent: ident, filter, flags, fflags, data, udata */
-      if (*(u64 *)e == VBL_USER_ID && *(s16 *)(e + 8) == EVFILT_USER_) {
+      u64 ident = *(u64 *)e;
+      s16 filter = *(s16 *)(e + 8);
+      if (ident == VBL_USER_ID && filter == EVFILT_USER_) {
         *(u64 *)e = 1; /* SCE_VIDEO_OUT_EVENT_VBLANK */
         *(s16 *)(e + 8) = EVFILT_VIDEO_OUT_;
         *(u64 *)(e + 16) = g_vr.vbl_count;
+      } else if (at_120()) {
+        if (ident == FRAME_TIMER_IDENT && filter == EVFILT_HRTIMER_)
+          g_fires_since_submit++;
+        else if (ident == GFX_EOP_IDENT && filter == EVFILT_GRAPHICS_CORE_)
+          echo = 1, g_last_eop = now_us(); /* its frame may be drawn: a refresh wake, for the handover */
       }
     }
+  if (echo)
+    raise_vblank(0, 0, 0);
   return rc;
+}
+
+/* 120 fps: the game's frame timer, set just in time (see the top of this section) */
+static s32 h_sceKernelAddHRTimerEvent(void *eq, s32 id, const s64 *ts, void *udata) {
+  s64 t2[2];
+  int honoured = 0;
+  if (eq && eq == g_vr.vbl_eq && ts && id == FRAME_TIMER_IDENT && at_120() && g_frame_timer) {
+    u64 give = JIT_FLOOR, flip = gen1_last_flip(), now = now_us();
+    honoured = !g_timer_pending;
+    g_timer_pending = 1;
+    if (flip && now > flip && now - flip < 50000 && g_fires_since_submit == 1) {
+      u32 est = 0;
+      for (int i = 0; i < JIT_RING; i++)
+        if (g_gpu_ring[i] > est)
+          est = g_gpu_ring[i];
+      if (est < 2000)
+        est = 2000;
+      if (est > 8000)
+        est = 8000;
+      /* Only the first arm after the game's own delete is honoured (measured: every fire came
+       * from it), and it is made ~2 ms into the frame before's GPU work, before that frame's
+       * time is in the ring: its time so far counts too. */
+      u64 fs = g_first_sub;
+      if (fs && now > fs && now - fs > est && now - fs < 8000)
+        est = (u32)(now - fs);
+      /* The first refresh the frame can be done JIT_MARGIN before. (Replacing the pending
+       * timer, a rule that never aimed past the next flip, and one that avoided the refresh
+       * showing the frame handed over last each did worse on the console: a frozen game, one
+       * running past the refresh in light scenes, and paired late-then-dropped frames.)
+       * Measured with the same four minutes replayed: 0 frames shown twice or never over
+       * 21,580 refreshes in a busy stage, twice; against the earlier rule by turns of 20 s,
+       * 1 + 1 to its 5 + 5. */
+      u64 target = flip + PERIOD_120;
+      while (target < now + est + JIT_MARGIN + JIT_FLOOR)
+        target += PERIOD_120;
+      if (honoured && g_late_pass) {
+        /* the frame before last was passed too late for its refresh and the last one is held
+         * for the next (vr2.c): this one a refresh later, into the refresh after that, and
+         * frames are passed before their flips again (no frame lost: the repeat has happened) */
+        g_late_pass = 0;
+        target += PERIOD_120;
+        g_release_n++;
+      }
+      give = target - now - est - JIT_MARGIN;
+      if (give < JIT_FLOOR)
+        give = JIT_FLOOR;
+    }
+    t2[0] = 0, t2[1] = (s64)give * 1000;
+    static u32 n;
+    LOG_FIRST(n, 1, "timer: the game's %lu us frame timer on the VR queue is set just in time from "
+              "now on (%u us at the least)", ts[0] * 1000000 + ts[1] / 1000, JIT_FLOOR);
+    ts = t2;
+  }
+  s32 rc = CALL_ORIG(s32(*)(void *, s32, const s64 *, void *), sceKernelAddHRTimerEvent, eq, id,
+                     ts, udata);
+  if (rc != 0 && honoured)
+    g_timer_pending = 0; /* not added: the next arm is the honoured one */
+  return rc;
+}
+static s32 h_sceKernelDeleteHRTimerEvent(void *eq, s32 id) {
+  if (eq && eq == g_vr.vbl_eq && id == FRAME_TIMER_IDENT)
+    g_timer_pending = 0;
+  return CALL_ORIG(s32(*)(void *, s32), sceKernelDeleteHRTimerEvent, eq, id);
+}
+
+/* the game's draw thread submits a frame's GPU work: its first command buffer after a handover
+ * starts the frame's GPU time; its frame timer's fires are counted from here. Every submit seen
+ * was the draw thread's, and a frame's first always followed the handover of the one before
+ * (measured); were either to change, the timer would fall back to its floor, not break. */
+static void frame_submitted(void) {
+  if (!g_first_sub)
+    g_first_sub = now_us();
+  g_fires_since_submit = 0;
+}
+static s32 h_sceGnmSubmitCommandBuffers(u32 n, void **d, u32 *ds, void **c, u32 *cs) {
+  frame_submitted();
+  return CALL_ORIG(s32(*)(u32, void **, u32 *, void **, u32 *), sceGnmSubmitCommandBuffers, n, d,
+                   ds, c, cs);
+}
+static s32 h_sceGnmSubmitAndFlipCommandBuffers(u32 n, void **d, u32 *ds, void **c, u32 *cs,
+                                               u32 vo, u32 buf, u32 mode, s64 arg) {
+  frame_submitted();
+  return CALL_ORIG(s32(*)(u32, void **, u32 *, void **, u32 *, u32, u32, u32, s64),
+                   sceGnmSubmitAndFlipCommandBuffers, n, d, ds, c, cs, vo, buf, mode, arg);
 }
 
 /* SceVideoOutFlipStatus: count, processTime, tsc, flipArg, submitTsc, reserved, gcQueueNum,
@@ -1007,15 +1242,16 @@ static s32 h_sceVideoOutGetDeviceCapabilityInfo_(s32 h, u64 *info) {
 /* The game asks for the PS VR output mode (119.88 Hz, refresh code 0x0d) on its main port.
  * Passed through, the system sees a PS VR mode with no PS VR attached and suspends the game
  * ("can't continue ... PlayStation VR isn't connected"), so it is only pretended. */
-static s32 h_sceVideoOutConfigureOutputMode_(s32 h, u32 a1, const void *mode, const void *opt) {
+static s32 h_sceVideoOutConfigureOutputMode_(s32 h, u32 a1, const void *mode, const void *opt,
+                                             u32 size_mode, u32 size_opt) { /* six arguments */
   const u8 *m = mode;
   if (m && m[8] == 0x0d) {
     LOG("videoout: ConfigureOutputMode(0x%x, %u) 119.88 Hz VR mode: pretended", h, a1);
     g_vr.vr_mode_vo = h;
     return 0;
   }
-  s32 rc = CALL_ORIG(s32(*)(s32, u32, const void *, const void *), sceVideoOutConfigureOutputMode_,
-                     h, a1, mode, opt);
+  s32 rc = CALL_ORIG(s32(*)(s32, u32, const void *, const void *, u32, u32),
+                     sceVideoOutConfigureOutputMode_, h, a1, mode, opt, size_mode, size_opt);
   if (m)
     LOG("videoout: ConfigureOutputMode(0x%x, %u) mode %02x %02x %02x %02x %02x %02x %02x %02x "
         "%02x %02x %02x %02x -> 0x%x",

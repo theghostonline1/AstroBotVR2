@@ -210,22 +210,30 @@ its emulator.
 ## Frame rate
 
 The game draws a frame every two refreshes of its PS VR and counts its time in
-sixtieths of a second. On PS5 a frame takes it about 11 ms, which fits a 90 Hz
-refresh (11.1 ms) but not a 120 Hz one (8.3 ms). So PS VR2 is put in its 90 Hz
-mode, the game is given a frame for every refresh, and each frame its time
-step is set to how long its frames take on screen, so it runs at its proper
-speed rather than half as fast again. Two of the game's own routines (its
+sixtieths of a second. On PS5 it is given a frame for every refresh of PS VR2
+instead, and each frame its time step is set to how long its frames take on
+screen, so it runs at its proper speed. Two of the game's own routines (its
 physics step and the soccer robots' frame counting) are adjusted the way
 AstroQuest's PC version does, so they behave as they do at 60.
 
-A 12.40 console held 90 fps (900 frames every 10 s) at 2000x2136. At 120 Hz the
-game only manages about 82 fps, frames shown for one refresh or two, which
-judders, so 120 is not offered.
+The default is 120 fps at the headset's 120 Hz. Three things the game does for
+PS VR stood in the way, and the agent changes each of them (see
+`docs/HOW-IT-WORKS.md`, section 6): it waited 3 ms after every refresh before
+starting a frame's GPU work, so the GPU had 5.3 ms of the 8.3 for work that
+takes 6-7 ms in busy scenes; it only hands a finished frame over on a refresh
+event, so it is woken the moment its GPU is done; and it paced on every event
+it got, so only the real refreshes are counted. Measured on a 12.40 console at
+2000x2136 over nine minutes of play, light scenes and busy: 119.9 fps in every
+10 s window, the game at 99-100% of its speed, 0.45% of frames shown twice or
+not at all.
 
-Put `60` in `/data/astrobotvr2/framerate.txt` for the game's own 60 fps,
-reprojected to 120 Hz as before. Like the resolution, it is read when the game
-starts. If a console's PS VR2 refuses the 90 Hz mode, the game goes back to 60
-by itself and the log says so.
+Put `90` in `/data/astrobotvr2/framerate.txt` for 90 fps at the headset's
+90 Hz mode (what earlier releases did; a 12.40 console holds it without a
+missed frame), or `60` for the game's own 60 fps, reprojected to 120 Hz. Like
+the resolution, it is read when the game starts. If a console's PS VR2 refuses
+the 90 Hz mode, the game goes back to 60 by itself and the log says so.
+`frametimer.txt` saying `0` keeps the game's own 3 ms timer at 120 (for
+comparison; it judders).
 
 ## Shadows and detail (optional, off by default)
 

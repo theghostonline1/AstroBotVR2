@@ -186,8 +186,22 @@ static void convert(const u64 *addrs, const u32 *dwords, u32 count) {
 static volatile u32 g_q_ready, g_q, g_q_flags;
 static volatile u64 g_q_arg;
 
+/* Hmd2 builds each refresh just after the flip before, from the newest frame passed by then:
+ * the build's submit, with the flipArg it set for it (vr2.c's frame count). The hand-off
+ * (vr2.c) knows from it, within 0.25 ms of a flip, whether a frame it passed was in time. */
+static volatile u32 g_built_n;
+static volatile u64 g_built_arg;
+static volatile u64 g_flip_arg; /* Hmd2's flip (set_flip, below) */
+u32 gen1_last_built(u32 *frame) {
+  u32 n = g_built_n;
+  *frame = (u32)g_built_arg;
+  return n;
+}
+
 static int submit_f5(u32 q, const struct cb_desc *c, u64 arg) {
   convert(&c->addr, &c->dwords, 1);
+  g_built_arg = g_flip_arg;
+  __atomic_fetch_add(&g_built_n, 1, __ATOMIC_RELEASE);
   if (!g_q_ready) {
     g_q = q, g_q_arg = arg, g_q_flags = c->flags;
     __atomic_store_n(&g_q_ready, 1, __ATOMIC_RELEASE);
@@ -245,7 +259,9 @@ static int set_flip(u32 **cursor, u32 size_dw, u32 engine, int handle, int index
 
 /* headset refreshes Hmd2 has flipped: the game's 120 Hz events follow them (hooks.c) */
 static volatile u32 g_refreshes;
+static volatile u64 g_flip_us; /* when the last was flipped */
 u32 gen1_refreshes(void) { return __atomic_load_n(&g_refreshes, __ATOMIC_ACQUIRE); }
+u64 gen1_last_flip(void) { return g_flip_us; }
 
 static void cpu_flip(void) {
   if (!__atomic_exchange_n(&g_flip_pending, 0, __ATOMIC_ACQ_REL))
@@ -254,8 +270,11 @@ static void cpu_flip(void) {
   static u32 errors;
   if (rc && errors++ < 8)
     LOG("gen1: headset flip -> 0x%x", rc);
-  if (!rc)
+  if (!rc) {
+    g_flip_us = sceKernelGetProcessTime();
     __atomic_fetch_add(&g_refreshes, 1, __ATOMIC_RELEASE);
+    hooks_flip((u32)g_flip_arg);
+  }
 }
 
 /* Hmd2 waits up to 10 ms on its GPU queue's event after each submit (the waits at Hmd2 offsets

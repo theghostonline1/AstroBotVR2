@@ -335,6 +335,17 @@ static int register_game_pairs(void) {
   return rc;
 }
 
+/* the game handed a frame over (hooks.c): game_loop's wait ends then, not up to 2 ms later as its
+ * 1 ms sleep had it (measured: the hand-off went from 0.5-2 ms to under 0.1) */
+#define READY_ID 0x5245
+static void *volatile g_ready_eq;
+
+void vr2_frame_ready(void) {
+  void *eq = g_ready_eq;
+  if (eq)
+    sceKernelTriggerUserEvent(eq, READY_ID, 0);
+}
+
 static void game_loop(void) {
   static u8 lp[0x148] __attribute__((aligned(16)));
   struct {
@@ -345,6 +356,14 @@ static void game_loop(void) {
   u64 frame = 0;
   u32 last = g_vr.frame_w, errors = 0;
   LOG("vr2: game frames -> headset");
+  {
+    void *eq = 0;
+    int c = sceKernelCreateEqueue ? sceKernelCreateEqueue(&eq, "AstroBotVR2 frames") : -1;
+    int a = c == 0 ? sceKernelAddUserEventEdge(eq, READY_ID) : -1;
+    if (c == 0 && a == 0)
+      g_ready_eq = eq;
+    LOG("vr2: woken by the game's frames (0x%x, 0x%x)", c, a);
+  }
   u64 next_mount = 0, settle_at = 0;
   int mounted = -1;
   while (g_shared.cmd != CMD_QUIT) {
@@ -381,12 +400,80 @@ static void game_loop(void) {
       vr_request_recenter("headset put on");
     }
     u32 w = g_vr.frame_w;
-    if (w == last) {
-      sceKernelUsleep(1000);
+    /* Frames go to Hmd2 in order, one a refresh. Hmd2 builds each refresh just after the flip
+     * before, from the newest frame passed by then (gen1.c sees which, in the flipArg it sets),
+     * taking it just before the flip. A frame passed too late for that build is taken at the
+     * next, and a frame passed meanwhile would be taken instead of it, the late one never
+     * shown: so no frame goes while the last passed is not built yet. A pass that missed its
+     * build (the build after it took an older frame, or it was made after the flip: the build's
+     * record can predate the pass by microseconds) is a refresh late, and every frame after it
+     * would be, each held: the frame after next is aimed a refresh later (hooks.c, on
+     * g_late_pass), which has frames passed before their flips again. One release at a time:
+     * landed once a pass is taken by the build after it, given up on after three misses in a
+     * row. (Measured over the same four minutes replayed: the earlier hold, on the refresh
+     * count, held every frame after the first late one for good; a 0.25 ms wait before the
+     * flip cost repeats on frames that would have made it.) */
+    static u32 last_vrf, build_at_pass, checked, releases_seen, misses;
+    static u64 last_pass_us, last_pass_flip;
+    static int last_after_flip;
+    u32 built = 0, nb = gen1_last_built(&built);
+    if (built > last_vrf + 4 || built + 8 < last_vrf)
+      built = 0; /* not a frame passed lately */
+    int seen = last_vrf && nb != build_at_pass && built != 0; /* a build since the last pass */
+    int unbuilt = last_vrf && built != 0 && built < last_vrf;
+    if (last_vrf && !checked && (seen || last_after_flip)) {
+      checked = 1; /* once per pass: was it taken? */
+      if (seen && built >= last_vrf) {
+        releases_seen = g_release_n, misses = 0;
+      } else {
+        if (g_release_n != releases_seen && ++misses >= 3)
+          releases_seen = g_release_n, misses = 0;
+        if (g_release_n == releases_seen)
+          g_late_pass = 1;
+      }
+    }
+    int hold = w != last && unbuilt;
+    static u64 held_since; /* a hold is bounded: Hmd2 may stop building (the headset dark) */
+    if (!hold)
+      held_since = 0;
+    else if (!held_since)
+      held_since = sceKernelGetProcessTime();
+    else if (sceKernelGetProcessTime() - held_since > 20000)
+      last_vrf = 0, hold = 0, held_since = 0; /* two refreshes without a build: the frame goes */
+    if (w == last || hold) {
+      if (hold) {
+        sceKernelUsleep(200);
+        continue;
+      }
+      /* woken as the game hands a frame over, or in 1 ms for the rest */
+      if (g_ready_eq) {
+        u8 ev[32];
+        int out = 0;
+        u32 timo = 1000;
+        u64 t = sceKernelGetProcessTime();
+        int rc = sceKernelWaitEqueue(g_ready_eq, ev, 1, &out, &timo);
+        static u32 spurious; /* returns with nothing, in a row */
+        if (out)
+          spurious = 0;
+        else if (sceKernelGetProcessTime() - t < 200 && ++spurious >= 3) {
+          /* neither a frame nor the timeout: the wait doesn't work, sleep as before */
+          LOG("vr2: the frames' wait returned 0x%x at once: sleeping instead", rc);
+          g_ready_eq = 0;
+        }
+      } else {
+        sceKernelUsleep(1000);
+      }
       continue;
     }
-    last = w;
-    struct vr_frame f = g_vr.frame[w & 3];
+    u32 next = last + 1;
+    if (w - next >= 4)
+      next = w - 3; /* the ring is four deep: the oldest still there */
+    struct vr_frame f = g_vr.frame[next & 3];
+    if (f.seq != next) { /* overwritten already */
+      last = w;
+      continue;
+    }
+    last = next;
     int b = -1;
     for (int i = 0; i < NPAIRS; i++)
       if (g_pair_base[i] == tsharp_base(f.tsharp[0]))
@@ -434,6 +521,14 @@ static void game_loop(void) {
     u[0xa0 / 4] = vw, u[0xa4 / 4] = vh, u[0xa8 / 4] = vw, u[0xac / 4] = vh;
     int r1 = sceHmd2ReprojectionSetParam((u32)b, frame, &param, 0);
     int r2 = sceVideoOutSubmitFlip(g_vh, b, 2, (s64)frame);
+    if (rc == 0 && r1 == 0 && r2 == 0) { /* passed: the build after it tells whether in time */
+      last_vrf = (u32)frame;
+      build_at_pass = gen1_last_built(&built);
+      checked = 0;
+      last_pass_us = sceKernelGetProcessTime(), last_pass_flip = gen1_last_flip();
+      last_after_flip = last_pass_flip && last_pass_us > last_pass_flip &&
+                        last_pass_us - last_pass_flip < 4000;
+    }
     if ((rc || r1 || r2) && errors++ < 20)
       LOG("vr2: frame %lu: begin 0x%x, set 0x%x, flip 0x%x", frame, rc, r1, r2);
   }

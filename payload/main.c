@@ -32,6 +32,7 @@
 #include <machine/reg.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -532,6 +533,18 @@ static void patch_aniso(pid_t pid) {
   say("aniso: the game's samplers go through the agent (0x%lx)", (unsigned long)g_aniso_entry);
 }
 
+/* frametimer.txt saying 0: the game's own 3 ms frame timer kept at 120 fps (hooks.c) */
+static void frame_timer_settings(uint64_t lo) {
+  uint64_t va = agent_sym("g_frame_timer");
+  if (!va)
+    return;
+  if (says_off("frametimer.txt")) {
+    uint32_t off = 0;
+    memcpy(g_mirror + va - lo, &off, 4);
+    say("frame rate: the game's own 3 ms frame timer kept (frametimer.txt)");
+  }
+}
+
 static int load_agent(pid_t pid) {
   const Elf64_Ehdr *eh = (const Elf64_Ehdr *)agent_elf;
   const Elf64_Phdr *ph = (const Elf64_Phdr *)(agent_elf + eh->e_phoff);
@@ -603,6 +616,7 @@ static int load_agent(pid_t pid) {
     fclose(ipd);
   }
   pictures_settings(hdr->game_base, lo);
+  frame_timer_settings(lo);
   hdr->pads = pad_options();
   if (hdr->gcn && g_gcn.magic == GCN_MAGIC) {
     uint32_t *dst = (uint32_t *)G2M(hdr->gcn);
@@ -838,16 +852,25 @@ static void repatch(pid_t pid) {
   }
 }
 
-/* ---- one instance at a time: a newer injector asks the running one to leave ---- */
+/* ---- one instance at a time: a newer injector asks the running one to leave ----
+ * The control port listens on every interface: a connection saying "quit" ends the instance, one
+ * saying nothing (a probe: is one resident?) is answered "yes". So a sender can ask the resident
+ * instance to leave and wait for it to be gone BEFORE loading the next: loading a payload while
+ * one is resident brought the console down (three times in fifteen, before the new one's first
+ * line, which comes before it touches this port; two processes using the jailbreak's kernel
+ * access at once, the resident one scanning for the game every 5 ms, is the likeliest cause).
+ * A newer instance also asks the older one itself, and leaves if the port stays busy. */
 #define CTL_PORT 9087
 static int g_ctl = -1;
 
 static int ctl_open(void) {
-  struct sockaddr_in a;
+  struct sockaddr_in a, lo;
   memset(&a, 0, sizeof a);
   a.sin_family = AF_INET;
   a.sin_port = htons(CTL_PORT);
-  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  a.sin_addr.s_addr = htonl(INADDR_ANY);
+  lo = a;
+  lo.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   for (int i = 0; i < 100; i++) {
     int s = socket(AF_INET, SOCK_STREAM, 0), one = 1;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
@@ -858,7 +881,7 @@ static int ctl_open(void) {
     close(s);
     if (i == 0) { /* an older injector holds the port: ask it to quit */
       int c = socket(AF_INET, SOCK_STREAM, 0);
-      if (connect(c, (struct sockaddr *)&a, sizeof a) == 0)
+      if (connect(c, (struct sockaddr *)&lo, sizeof lo) == 0)
         write(c, "quit\n", 5);
       close(c);
     }
@@ -867,15 +890,32 @@ static int ctl_open(void) {
   return -1;
 }
 
-/* A newer injector wants the console: only asked where leaving is safe (not ptrace-attached). */
-static int ctl_quit_requested(void) {
+/* Someone wants this instance to leave: a connection that says "quit". A connection that says
+ * nothing is a probe, answered "yes". Only asked where leaving is safe (not ptrace-attached). */
+static int ctl_quit_requested(int remote_ok) {
   if (g_ctl < 0)
     return 0;
-  int c = accept(g_ctl, NULL, NULL);
+  struct sockaddr_in peer;
+  socklen_t plen = sizeof peer;
+  memset(&peer, 0, sizeof peer);
+  int c = accept(g_ctl, (struct sockaddr *)&peer, &plen);
   if (c < 0)
     return 0;
+  /* the accepted socket may be non-blocking like the listener: wait for what the client says */
+  struct pollfd pfd = {c, POLLIN, 0};
+  char buf[8] = {0};
+  ssize_t n = poll(&pfd, 1, 300) > 0 ? recv(c, buf, sizeof buf - 1, 0) : -1;
+  int quit = n >= 4 && memcmp(buf, "quit", 4) == 0;
+  int local = peer.sin_addr.s_addr == htonl(INADDR_LOOPBACK);
+  if (quit && !local && !remote_ok) {
+    /* a game is being served: a remote quit now would pull the libraries from under it */
+    write(c, "the game is running\n", 20);
+    quit = 0;
+  } else if (!quit && n >= 0) {
+    write(c, "yes\n", 4); /* a probe: one is resident (nothing on a connection that failed) */
+  }
   close(c);
-  return 1;
+  return quit;
 }
 
 static const uint8_t k_recentre_100[9] = {0x40, 0x0f, 0xb6, 0xc6, 0xff, 0xc0, 0x89, 0x07, 0xc3};
@@ -1614,9 +1654,10 @@ static void patch_resolution(pid_t pid, uint64_t more) {
  *    rather than with the time step (with a shorter one they change state before their animation
  *    ends, and the game's own check of that stops it).
  * Written at the entry point with the other changes, each place checked for the stock bytes; the
- * agent is told the pace only then (its header). OUT_DIR/framerate.txt saying "60" leaves the
- * game as it is. */
-#define FPS_DEFAULT 90
+ * agent is told the pace only then (its header). OUT_DIR/framerate.txt: 120 (the default: a
+ * frame for every refresh at 120 Hz, see hooks.c's 120 fps section), 90, or 60 (the game as it
+ * is). */
+#define FPS_DEFAULT 120
 static const struct {
   uint32_t at;
   uint64_t was, now;
@@ -1651,8 +1692,8 @@ static void patch_frame_rate(pid_t pid) {
     say("frame rate: 60 fps, reprojected to 120 Hz (framerate.txt)");
     return;
   }
-  if (fps != 90) {
-    say("frame rate: framerate.txt is not 60 or 90; using %d", FPS_DEFAULT);
+  if (fps != 90 && fps != 120) {
+    say("frame rate: framerate.txt is not 60, 90 or 120; using %d", FPS_DEFAULT);
     fps = FPS_DEFAULT;
   }
   uint64_t base = eboot_mapbase(pid);
@@ -1669,10 +1710,10 @@ static void patch_frame_rate(pid_t pid) {
   }
   for (unsigned i = 0; i < FPS_NCHANGES; i++)
     kernel_proc_copyin(pid, &k_fps_changes[i].now, base + k_fps_changes[i].at, 8);
-  uint32_t pace[2] = {1, 90}; /* frame_pace, refresh_hz */
+  uint32_t pace[2] = {1, fps == 90 ? 90u : 0u}; /* frame_pace, refresh_hz (0: 120) */
   kernel_proc_copyin(pid, pace, g_base + g_hdroff + offsetof(struct a_header, frame_pace), 8);
-  say("frame rate: a frame for every refresh of PS VR2 at 90 Hz (up to 90 fps), the game's time "
-      "step following its frames");
+  say("frame rate: a frame for every refresh of PS VR2 at %d Hz (up to %d fps), the game's time "
+      "step following its frames", fps, fps);
 }
 
 /* ---- sharper shadows, more distant detail (shadows.txt, lod.txt) ----
@@ -1860,7 +1901,8 @@ static int patch_shadow_list(pid_t pid, unsigned list) {
 static uint64_t patch_scenes(pid_t pid) {
   double lod = read_setting("lod.txt");
   lod = lod > 0 ? clampd(lod, SPX_LOD_MIN, SPX_LOD_MAX) : 1.0;
-  int shadows = (int)read_setting("shadows.txt"), list = -1;
+  double shadows_d = read_setting("shadows.txt");
+  int shadows = shadows_d == shadows_d ? (int)clampd(shadows_d, 0, 8192) : 0, list = -1;
   for (unsigned i = 0; i < sizeof k_shadow_lists / sizeof k_shadow_lists[0]; i++)
     if ((unsigned)shadows == k_shadow_lists[i].size)
       list = (int)i;
@@ -2030,6 +2072,7 @@ static int inject(pid_t pid) {
     if (rc == 0) {
       say("agent in through the traps (try %d)", tries);
       say("resolution: stock, 1440x1536 (the game had started: its render targets are made)");
+      say("frame rate: the game's own 60 fps (the game had started: its frame rate wasn't set)");
       if (g_aniso_entry)
         say("aniso: off (the game had started: its samplers are set up)");
       return 0;
@@ -2180,7 +2223,7 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
       if (!g_avrec_done && g_av_patched && ticks < 25 * 20)
         av_mark_vr2_record(pid);
       repatch(pid); /* the loader may bind the game's imports after the hooks went in */
-      if (ctl_quit_requested()) {
+      if (ctl_quit_requested(0)) {
         say("a newer injector took over");
         return 1;
       }
@@ -2192,6 +2235,7 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
 /* Resident: waits for Astro Bot (launched from the home screen or anywhere else), puts the
  * agent in as the game starts, serves it until the game ends, then waits for the next start. */
 int main(void) {
+  signal(SIGPIPE, SIG_IGN); /* a control-port client gone away must not end the injector */
   mkdir(OUT_DIR, 0777);
   g_logf = fopen(OUT_DIR "/agent.log", "a");
   unsigned fw = kernel_get_fw_version() >> 16;
@@ -2215,15 +2259,23 @@ int main(void) {
     return 1;
   }
   g_ctl = ctl_open();
-  say("resident, agent %ld bytes%s", (long)(agent_elf_end - agent_elf),
-      g_ctl < 0 ? " (control port busy)" : "");
+  if (g_ctl < 0) {
+    /* never two instances at once (both would attach to the game, patch the AV service and read
+     * the kernel): this one leaves instead */
+    say("the control port (%d) could not be opened for 10 s: another AstroBotVR2 still running, or "
+        "the port not free. Not starting; send it again in a few seconds.", CTL_PORT);
+    notify("AstroBotVR2: another copy is still running (or port %d is not free). Send it again in a "
+           "few seconds.", CTL_PORT);
+    return 1;
+  }
+  say("resident, agent %ld bytes", (long)(agent_elf_end - agent_elf));
   if (find_astro(-1) < 0) /* a re-send with the game open says nothing */
     notify("AstroBotVR2 is ready. Start Astro Bot.");
   pid_t done = -1;
   for (;;) {
     pid_t pid = find_astro(done);
     if (pid < 0) {
-      if (ctl_quit_requested()) {
+      if (ctl_quit_requested(1)) {
         say("a newer injector took over");
         return 0;
       }

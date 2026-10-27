@@ -119,6 +119,15 @@ static void *mirror_thread(void *arg) {
     struct vr_frame f = g_vr.frame[w & 3];
     if ((f.tsharp[0][2] & 0x3fff) + 1 < 256)
       continue; /* the game's 1x1 black "paused" picture: the TV keeps the last frame */
+    /* The TV refreshes 60 times a second: at a frame a refresh of the headset, every other
+     * frame goes (flipped 120 times a second, the port's queue filled and the TV showed
+     * whichever it caught: uneven), and the GPU does half the copies. (At 90 fps the same:
+     * 45 on the TV.) */
+    static u64 flipped_at;
+    u64 t = sceKernelGetProcessTime();
+    if (astro_hdr.frame_pace == 1 && flipped_at && t - flipped_at < 14000)
+      continue;
+    flipped_at = t;
     /* the left eye maps tan(x) to u = offset + tan * scale (v likewise, down = +) */
     float tx = HALF_TAN_X, ty = HALF_TAN_X * (float)g_m.h / (float)g_m.w;
     float sx = f.uv[0].scale_x, sy = f.uv[0].scale_y;
