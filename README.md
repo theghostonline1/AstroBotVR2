@@ -58,7 +58,8 @@ Known limits:
   With one hand the PS VR2 loses track of it most of the time, so the
   controller goes back to its fixed spot in front of you. You can move that
   spot (see Controls).
-- Hand tracking is on firmware **13.60** and **12.40** only for now. On other
+- Hand tracking is on firmware **13.60**, **13.20** and **12.40** only for now
+  (13.20 not tested on a console yet). On other
   firmware the controller stays at its fixed spot and only its rotation is
   live, like before. Each firmware needs one file to get it, see below.
 - When the game shows its pause menu, the TV shows the headset view rather
