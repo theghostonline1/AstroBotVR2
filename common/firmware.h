@@ -332,6 +332,31 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
       .av_record = 1,
     },
     {
+      /* From js's dumps. Every offset and both AV sites match 13.60 byte for byte; only the
+       * library builds differ. av_record is set as on 13.20 (the check finds nothing to change
+       * if this AV service doesn't record the game as PS VR1). */
+      .version = 0x1342, .name = "13.42",
+      .libs = {
+        {"libSceAgcDriver",174736,"78d5ad5fb70cc874b88841035218963a063199c4513607fa8f87242b66b6277b"},
+        {"libSceAgc",383048,"6bae17e07ce4661d306009cc3d83e8524e86a7e8123864340874d5acb2420601"},
+        {"libSceHmd2",853624,"823f9556c32ff7743032ae43007e7adda54c640662a4e0b752be0f33acb7fe21"},
+        {"libSceVrTracker2",1411164,"9021b8d6d5e01135e96b125e414e97e7ccc81006c3f64c459ad79daa377893ec"},
+        {"libSceVideoOut",244964,"975b229324655a2d2a945c755fc0339e7feecb62863efc28ad3b2d91a95ad215"},
+      },
+      /* js's dump: 13.60's size, its own build, the same import and export NIDs */
+      .hand = {"libSceVrHand",1169572,"8d211358c9e9a632d7289d7a5dcbb73ec3193a734cea20caa7ee4111d7295dcc"},
+      .hmd_sdk_plt = 0x67a30, .hmd_shader_va = 0x9cf00,
+      .hmd_sdk_orig = {0xff,0x25,0x82,0xc8,0x02,0},
+      .shader_src_dwords = 3501, .shader_out_dwords = 3853,
+      .vo_layout = 0x358d4, .vo_lookup = 0x10400, .vo_release = 0x103c0,
+      .vo_flags = {0x3007c,0x30018,0x30080,0x30084,0x30088},
+      .av = {
+        {0x41739b,6,{0x0f,0x84,0xfd,0,0,0},{0x66,0x0f,0x1f,0x44,0,0}},
+        {0x431ed8,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
+      },
+      .av_record = 1,
+    },
+    {
       .version = 0x1360, .name = "13.60",
       .libs = {
         {"libSceAgcDriver",174736,"1e0d8e258364c715672a73955fca24c113d5019c0230be1b723084631b81b0cd"},

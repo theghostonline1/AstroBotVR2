@@ -77,7 +77,7 @@ yet.
   11.x's `xor eax, eax; jmp` for the video-mode check.
 - 12.20 matches 12.40 byte for byte at every offset and both AV sites; only the
   library builds differ.
-- 13.20 and 13.00 match 13.60 the same way.
+- 13.42, 13.20 and 13.00 match 13.60 the same way.
 - 10.20 and 10.60 match 10.01 byte for byte at every offset and both AV sites;
   only the library builds differ.
 - 8.40's AV service is built like 9.00's (`xor r15d, r15d` and a short jump to

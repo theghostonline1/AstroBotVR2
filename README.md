@@ -49,7 +49,7 @@ Known limits:
   supported yet. If you start one, a notification tells you which copy it
   found.
 - Firmware **13.60, 13.20, 12.40, 11.60, 11.40, 9.00, 7.61 and 5.50**, plus
-  **13.00, 12.20, 10.60, 10.20, 10.01 and 8.40** (not tested on a console yet).
+  **13.42, 13.00, 12.20, 10.60, 10.20, 10.01 and 8.40** (not tested on a console yet).
   [docs/FIRMWARE-11.60.md](docs/FIRMWARE-11.60.md)
   has what each one needs. Firmware from before PS VR2 came out (like 4.03) doesn't have the
   PS VR2 parts of the system at all, so it can't work there.
@@ -58,8 +58,8 @@ Known limits:
   With one hand the PS VR2 loses track of it most of the time, so the
   controller goes back to its fixed spot in front of you. You can move that
   spot (see Controls).
-- Hand tracking is on firmware **13.60**, **13.20** and **12.40** only for now
-  (13.20 not tested on a console yet). On other
+- Hand tracking is on firmware **13.60**, **13.42**, **13.20** and **12.40** only for now
+  (13.42 and 13.20 not tested on a console yet). On other
   firmware the controller stays at its fixed spot and only its rotation is
   live, like before. Each firmware needs one file to get it, see below.
 - When the game shows its pause menu, the TV shows the headset view rather
@@ -67,7 +67,7 @@ Known limits:
 
 ## Requirements
 
-- A PS5 on firmware 13.60, 13.20, 13.00, 12.40, 12.20, 11.60, 11.40, 10.60, 10.20, 10.01, 9.00, 8.40, 7.61 or 5.50, jailbroken, with kstuff (the payload loads
+- A PS5 on firmware 13.60, 13.42, 13.20, 13.00, 12.40, 12.20, 11.60, 11.40, 10.60, 10.20, 10.01, 9.00, 8.40, 7.61 or 5.50, jailbroken, with kstuff (the payload loads
   fake-signed system libraries into the game) and an ELF payload loader
   (Payload Manager, etaHEN or elfldr on port 9021)
 - Astro Bot Rescue Mission, CUSA12392 v1.00, installed
@@ -324,6 +324,7 @@ The long version is in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 - John Törnblom, for the [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk),
   `pt.c` and the fake-SELF format.
 - idlesauce, for [ps5-self-pager](https://github.com/idlesauce/ps5-self-pager).
+- js, for the 13.42 firmware files.
 - AMD, for [FidelityFX CAS](https://github.com/GPUOpen-Effects/FidelityFX-CAS)
   (MIT licence), and Timothy Lottes, for FXAA: the sharpening and edge
   smoothing are written after them.
