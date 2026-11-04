@@ -236,6 +236,52 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
       .av_record = 1,
     },
     {
+      /* From sagacity's dumps. Every offset and both AV sites match 12.20 and 12.40 byte for
+       * byte; only the library builds differ. */
+      .version = 0x1200, .name = "12.00",
+      .libs = {
+        {"libSceAgcDriver",174688,"37a1e102c590349b4d4d4867eb4db1f5b4b84dee3efa6dc80257ba00e147e8fa"},
+        {"libSceAgc",366600,"26e58291f23e6a7fb63f4054c47f1a93704d3830b89530b0c060220b3ef7b89e"},
+        {"libSceHmd2",853624,"13caf16b7bf77cc375f73fc32aa11cd60bcf980e26addf1d6c329b2a991ea377"},
+        {"libSceVrTracker2",1411164,"e38650ac8ae1328f867ccafa9f86ef6c01cf83797746f4ff8ebd68d446f11f1c"},
+        {"libSceVideoOut",244964,"cde01da0b70c56c456ce23ca34173d592e85ba815d5bcff9dec0e02049e57626"},
+      },
+      /* sagacity's dump: 13.60's size, its own build, the same 438 import and export NIDs */
+      .hand = {"libSceVrHand",1169572,"91a8d332ccc973724155de4e084e894fbd0cbcbc3e2d02bee502481580220c55"},
+      .hmd_sdk_plt = 0x67420, .hmd_shader_va = 0x9cf00,
+      .hmd_sdk_orig = {0xff,0x25,0x92,0xce,0x02,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x358d4, .vo_lookup = 0x10470, .vo_release = 0x10430,
+      .vo_flags = {0x3007c,0x30018,0x30080,0x30084,0x30088},
+      .av = {
+        {0x41735b,6,{0x0f,0x84,0xfd,0,0,0},{0x66,0x0f,0x1f,0x44,0,0}},
+        {0x431eb8,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
+      },
+      .av_record = 1,
+    },
+    {
+      /* From Vince559's dumps. Same layout as 12.00 and 12.20 (every offset and both AV sites
+       * checked); only the library builds differ. No libSceVrHand dump yet. */
+      .version = 0x1202, .name = "12.02",
+      .libs = {
+        {"libSceAgcDriver",174688,"2c45cb5861a1c4559e21e88e93a8516a2553787855c1561adf7b3c25beb55208"},
+        {"libSceAgc",366600,"30f79a9fc0ae9a26ab9805f7255822903d06d6e131d7bcee9e5bd8eaa148deac"},
+        {"libSceHmd2",853624,"3f113fcf2d4fae149d6b71570b71d7fbc12f846d4b90d464077afebc8b2fc0f7"},
+        {"libSceVrTracker2",1411164,"d7449f77a777bc03f55381615b1a89f32c9fc2e00499b4ac303c0919157e88d4"},
+        {"libSceVideoOut",244964,"521f8b5d286be18cc20a64e000d77465b195c050e6936136c6518dc95fbd999a"},
+      },
+      .hmd_sdk_plt = 0x67420, .hmd_shader_va = 0x9cf00,
+      .hmd_sdk_orig = {0xff,0x25,0x92,0xce,0x02,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x358d4, .vo_lookup = 0x10470, .vo_release = 0x10430,
+      .vo_flags = {0x3007c,0x30018,0x30080,0x30084,0x30088},
+      .av = {
+        {0x41735b,6,{0x0f,0x84,0xfd,0,0,0},{0x66,0x0f,0x1f,0x44,0,0}},
+        {0x431eb8,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
+      },
+      .av_record = 1,
+    },
+    {
       /* From Und3adShr3d's dumps. Every offset and both AV sites match 12.40 byte for byte; only
        * the library builds differ. No libSceVrHand dump yet, so no hand tracking. */
       .version = 0x1220, .name = "12.20",

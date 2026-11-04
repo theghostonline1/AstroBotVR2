@@ -75,8 +75,8 @@ yet.
 - 7.61's AV service is built like 5.50's (same registers, `xor r12d, r12d` and
   a short jump). 10.01 mixes the two: 9.00's short `je` for the layout check and
   11.x's `xor eax, eax; jmp` for the video-mode check.
-- 12.20 matches 12.40 byte for byte at every offset and both AV sites; only the
-  library builds differ.
+- 12.20, 12.02 and 12.00 match 12.40 byte for byte at every offset and both AV
+  sites; only the library builds differ.
 - 13.42, 13.20 and 13.00 match 13.60 the same way.
 - 10.20 and 10.60 match 10.01 byte for byte at every offset and both AV sites;
   only the library builds differ.
