@@ -58,8 +58,8 @@ Known limits:
   With one hand the PS VR2 loses track of it most of the time, so the
   controller goes back to its fixed spot in front of you. You can move that
   spot (see Controls).
-- Hand tracking is on firmware **13.60**, **13.42**, **13.20**, **12.40** and **12.00** only for now
-  (13.42, 13.20 and 12.00 not tested on a console yet). On other
+- Hand tracking is on firmware **13.60**, **13.42**, **13.20**, **12.40**, **12.00**, **10.20** and
+  **10.01** only for now (13.42, 13.20, 12.00, 10.20 and 10.01 not tested on a console yet). On other
   firmware the controller stays at its fixed spot and only its rotation is
   live, like before. Each firmware needs one file to get it, see below.
 - When the game shows its pause menu, the TV shows the headset view rather
@@ -177,7 +177,8 @@ The PS VR2 tracks your hands with its own cameras, through a system library
 my other project [PS5VR](https://theghostonline.dev/theghostonline/PS5VR) runs in a native app.
 Here it runs inside the PS4 game. Its neural networks are 27 GPU shaders made
 for the PS5's GPU, so they're translated to run in the game's PS4-mode GPU
-context, the same way the reprojection shader is.
+context, the same way the reprojection shader is. On 10.x the library is an
+older build with 28 shaders of its own, translated the same way.
 
 When both palms are seen around the controller, the in-game controller sits
 between them (AstroQuest's rule) and turns with the line between your hands.
@@ -186,7 +187,9 @@ it for two seconds (or as long as you hold it still), then glides back to its
 spot; it glides into your hands again when they're seen.
 
 Nothing to set up. The first start after updating takes a few seconds longer
-while the payload prepares the library.
+while the payload prepares the library. To turn it off, put `0` in
+`/data/astrobotvr2/hands.txt`: the controller then stays at its spot and only
+its rotation is live.
 
 ## Resolution
 
@@ -326,6 +329,7 @@ The long version is in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 - idlesauce, for [ps5-self-pager](https://github.com/idlesauce/ps5-self-pager).
 - js, for the 13.42 firmware files.
 - sagacity and Vince559, for the 12.00 and 12.02 firmware files.
+- starman, GametimeUK and PerfectKiki, for the 10.01 and 10.20 hand tracking files.
 - AMD, for [FidelityFX CAS](https://github.com/GPUOpen-Effects/FidelityFX-CAS)
   (MIT licence), and Timothy Lottes, for FXAA: the sharpening and edge
   smoothing are written after them.

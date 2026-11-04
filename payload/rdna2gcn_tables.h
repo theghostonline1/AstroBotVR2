@@ -560,6 +560,8 @@ enum fmt { SOP1, SOP2, SOPC, SOPK, SOPP, SMEM, VOP1, VOP2, VOPC, VOP3, MIMG, MUB
 #define G7_MUBUF_BUFFER_STORE_DWORD 0x1c
 #define G10_MUBUF_BUFFER_STORE_DWORDX2 0x1d
 #define G7_MUBUF_BUFFER_STORE_DWORDX2 0x1d
+#define G10_MUBUF_BUFFER_ATOMIC_CMPSWAP 0x31
+#define G7_MUBUF_BUFFER_ATOMIC_CMPSWAP 0x31
 #define G10_DS_DS_READ_B32 0x36
 #define G7_DS_DS_READ_B32 0x36
 #define G10_DS_DS_READ2_B32 0x37
@@ -866,6 +868,7 @@ static const struct opmap k_ops[] = {
   {MUBUF, 3, 0, 1, 0xc, 0xc}, /* buffer_load_dword */
   {MUBUF, 3, 0, 1, 0x1c, 0x1c}, /* buffer_store_dword */
   {MUBUF, 3, 0, 2, 0x1d, 0x1d}, /* buffer_store_dwordx2 */
+  {MUBUF, 3, 0, 2, 0x31, 0x31}, /* buffer_atomic_cmpswap */
   {DS, 1, 32, 1, 0x36, 0x36}, /* ds_read_b32 */
   {DS, 1, 32, 2, 0x37, 0x37}, /* ds_read2_b32 */
   {DS, 1, 32, 2, 0x38, 0x38}, /* ds_read2st64_b32 */
@@ -1154,6 +1157,7 @@ static const char *const k_op_names[] = {
   "buffer_load_dword",
   "buffer_store_dword",
   "buffer_store_dwordx2",
+  "buffer_atomic_cmpswap",
   "ds_read_b32",
   "ds_read2_b32",
   "ds_read2st64_b32",

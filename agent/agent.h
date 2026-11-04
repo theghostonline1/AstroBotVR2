@@ -79,7 +79,7 @@ struct agent_header {
   u32 scenes;     /* written by the injector: 1 = its copies of the scene files are in
                    * /astrobotvr2/spx (shadows.txt, lod.txt) */
   u32 pads; /* written by the injector: the DualSense's triggers (pads.c: triggers.txt,
-             * triggerpad.txt) */
+             * triggerpad.txt) and 32 = hand tracking off (hand.c: hands.txt) */
 };
 extern struct agent_header astro_hdr;
 

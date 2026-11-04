@@ -498,6 +498,10 @@ static int xlate(struct out *o, const struct ctx *c, const struct insn *x, const
         return *why = "branch into an instruction", -1;
       if (op == G10_SOPP_S_CBRANCH_VCCZ || op == G10_SOPP_S_CBRANCH_VCCNZ) {
         e_sopp(o, G7_SOPP_S_WAITCNT, WAIT_LGKM0);
+        /* wave32: its VCCZ is VCC_LO's, which a scalar write may have set alone; the real VCC_HI
+         * is no lane's (c->vhi holds the shader's), so it goes to 0 before VCCZ is recomputed */
+        if (c->wave32)
+          e_sop1(o, G7_SOP1_S_MOV_B32, VCC_HI, 128);
         e_sop1(o, G7_SOP1_S_MOV_B64, VCC, VCC);
       }
       if (map) {

@@ -192,6 +192,8 @@ add("MIMG", "image_store", "image_store v[0:3], v[4:5], s[0:7] dmask:0xf dim:SQ_
 add("MUBUF", "buffer_load_dword", "buffer_load_dword v1, v0, s[8:11], 0 idxen")
 for n, reg in (("buffer_store_dword", "v1"), ("buffer_store_dwordx2", "v[1:2]")):
     add("MUBUF", n, "%s %s, v0, s[8:11], 0 idxen" % (n, reg))
+# 10.x's libSceVrHand adds floats in memory with a compare-and-swap loop (glc: the old value back)
+add("MUBUF", "buffer_atomic_cmpswap", "buffer_atomic_cmpswap v[0:1], v0, s[8:11], 0 idxen glc")
 for n, t in (("ds_read_b32", "v1, v4"), ("ds_read2_b32", "v[0:1], v4 offset0:1 offset1:2"),
              ("ds_read2st64_b32", "v[0:1], v4 offset0:1 offset1:2"),
              ("ds_read2_b64", "v[0:3], v4 offset0:1 offset1:2"), ("ds_read_b128", "v[0:3], v4")):

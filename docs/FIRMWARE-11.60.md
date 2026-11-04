@@ -80,6 +80,12 @@ yet.
 - 13.42, 13.20 and 13.00 match 13.60 the same way.
 - 10.20 and 10.60 match 10.01 byte for byte at every offset and both AV sites;
   only the library builds differ.
+- 10.01's and 10.20's libSceVrHand is an older build than 12.x's and 13.x's.
+  Its 28 shaders are inside the library rather than in the system's model files;
+  they translate as 13.60's do, with `buffer_atomic_cmpswap` added (one shader adds
+  floats in memory with a compare-and-swap loop). It reads its two models by the
+  same ids, and checks the app's hand tracking flag through the unsized
+  `sceKernelGetAppInfo`, which the agent answers the same way as the sized one.
 - 8.40's AV service is built like 9.00's (`xor r15d, r15d` and a short jump to
   the error path that loads `rbx`). Its first dump came encrypted, so the
   profile had no AV sites until a decrypted copy came in.

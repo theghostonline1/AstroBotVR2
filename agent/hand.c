@@ -44,6 +44,7 @@
 #define HAND_LOOKS (10000000 / HAND_POLL) /* in 10 s */
 #define HAND_GIVE_UP 3 /* GPU waits in a row that time out: hand tracking stops */
 #define LIB_VRHAND_INDEX 4 /* the payload's library list: libSceVrHand.sprx */
+#define HANDS_OFF 32u      /* astro_hdr.pads: hands.txt says 0 */
 
 static int g_lib = -1;
 
@@ -734,6 +735,10 @@ static void *hand_thread(void *arg) {
   const struct astro_firmware *fw = astro_firmware(astro_hdr.firmware);
   if (!fw || !fw->hand.name) {
     LOG("hand: no hand tracking on this firmware yet; the controller stays at its place");
+    return 0;
+  }
+  if (astro_hdr.pads & HANDS_OFF) {
+    LOG("hand: hand tracking is off (hands.txt); the controller stays at its place");
     return 0;
   }
   if (load_lib() != 0 || start() != 0) {

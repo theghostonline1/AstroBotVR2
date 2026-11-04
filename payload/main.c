@@ -404,6 +404,8 @@ static double clampd(double v, double lo, double hi);
  *    back on it). */
 #define PADS_NO_TRIGGERS 8u
 #define PADS_TRIGGER_PAD 16u
+/* hands.txt: `0` turns hand tracking off (hand.c reads this bit too) */
+#define PADS_NO_HANDS 32u
 
 /* a file saying off: 0 (0.0, 00 ...) or "off", after a UTF-8 byte order mark if any */
 static int says_off(const char *name) {
@@ -433,6 +435,10 @@ static uint32_t pad_options(void) {
     pads |= PADS_NO_TRIGGERS;
   if (!says_off("triggerpad.txt"))
     pads |= PADS_TRIGGER_PAD;
+  if (says_off("hands.txt")) {
+    pads |= PADS_NO_HANDS;
+    say("agent: hand tracking off (hands.txt)");
+  }
   say("agent: adaptive triggers %s, the DualSense's triggers %s",
       pads & PADS_NO_TRIGGERS ? "off" : "on",
       pads & PADS_TRIGGER_PAD ? "on the touchpad" : "as they are");

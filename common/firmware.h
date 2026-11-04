@@ -138,6 +138,10 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
         {"libSceVrTracker2",1378332,"1cf3c43512126ef2bd1bfb0da848af24a82e045743cba0696696509ca546cb2b"},
         {"libSceVideoOut",244500,"2b21600219b829d98f2346c428ec60d48352d34c59b10f5ac9e9834971625b3a"},
       },
+      /* starman's dump: an older build than 12.x's and 13.x's. Its 28 shaders are inside it (they
+       * translate like 13.60's, with one more instruction), it reads its two models by the same ids
+       * and checks the app's hand tracking flag through the unsized app info call. */
+      .hand = {"libSceVrHand",2596788,"2eda662cfee68880d514595664f591d54b892409ffb96bbd2566f9d4e9b9556b"},
       .hmd_sdk_plt = 0x112fe0, .hmd_shader_va = 0x190f00,
       .hmd_sdk_orig = {0xff,0x25,0xda,0x73,0x07,0},
       .shader_src_dwords = 3526, .shader_out_dwords = 3878,
@@ -160,6 +164,8 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
         {"libSceVrTracker2",1378332,"d89cf984b3a1f0481d7a0992d7230900f0825be8b96b5414ee98f8b230f6c4b1"},
         {"libSceVideoOut",244500,"ec49cbb715c7b3a8abbdf0167ae3fb4c65968d411bb9c59206db2c768c7a3034"},
       },
+      /* GametimeUK's and PerfectKiki's dumps: 10.01's build, only its strings moved */
+      .hand = {"libSceVrHand",2596788,"bb9fdde4e03314be2dcc9a64d3ededafb42ef84083792bef0d430bf3df8fecf5"},
       .hmd_sdk_plt = 0x112fe0, .hmd_shader_va = 0x190f00,
       .hmd_sdk_orig = {0xff,0x25,0xda,0x73,0x07,0},
       .shader_src_dwords = 3526, .shader_out_dwords = 3878,
