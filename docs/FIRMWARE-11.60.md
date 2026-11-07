@@ -77,7 +77,9 @@ yet.
   11.x's `xor eax, eax; jmp` for the video-mode check.
 - 12.20, 12.02 and 12.00 match 12.40 byte for byte at every offset and both AV
   sites; only the library builds differ.
-- 13.42, 13.20 and 13.00 match 13.60 the same way.
+- 13.42, 13.40, 13.20 and 13.00 match 13.60 the same way.
+- 9.60 matches 9.00 byte for byte at every offset and both AV sites; only the
+  library builds differ.
 - 10.20 and 10.60 match 10.01 byte for byte at every offset and both AV sites;
   only the library builds differ.
 - 10.01's and 10.20's libSceVrHand is an older build than 12.x's and 13.x's.

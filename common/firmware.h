@@ -126,6 +126,29 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
       .av_record = 1,
     },
     {
+      /* From marrinerwolverine's dumps. Every library has 9.00's size; every offset and both AV
+       * sites match 9.00 byte for byte; only the library builds differ. Its libSceVrHand is
+       * another, much larger build, not looked at yet, so no hand tracking. */
+      .version = 0x960, .name = "9.60",
+      .libs = {
+        {"libSceAgcDriver",141248,"d452049f96dfb1a267e3ed4c5f6790dd386304efaf440e77240dfeb2cfe43bae"},
+        {"libSceAgc",366488,"df486f18acaadaacebf8cee5c4fed7a94dcc8261be569659ba7c4a3992901a3b"},
+        {"libSceHmd2",1891240,"846cd8b686457f4631e44c716a47e1d13d5edcf430b4db2ba3ec15e522ddbc87"},
+        {"libSceVrTracker2",1352844,"1c5448a9f319123dab31ab4ece6ad6a4002f2a7d34d98360e5d17373297d17bc"},
+        {"libSceVideoOut",244484,"d2c69d7ea0cc9a3c819264c51a5c9e09118e83103b1deb5b45eb34db91ba888f"},
+      },
+      .hmd_sdk_plt = 0x118490, .hmd_shader_va = 0x194f00,
+      .hmd_sdk_orig = {0xff,0x25,0xc2,0x60,0x07,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x358c4, .vo_lookup = 0x102b0, .vo_release = 0x10270,
+      .vo_flags = {0x30018,0x3001c,0x30078,0x30078,0x30078},
+      .av = {
+        {0x4167dd,2,{0x74,0x2e},{0xeb,0x2e}},
+        {0x430964,5,{0x4c,0x89,0xef,0x4c,0x89},{0x45,0x31,0xff,0xeb,0x16}},
+      },
+      .av_record = 1,
+    },
+    {
       /* From starman's dumps (PS5 Pro). Hmd2 has 11.x's shader at 11.x's address; VideoOut's
        * enhanced attribute sets the same three globals as 9.00. The AV service's layout gate is
        * the short je of 9.00 (made a jmp) and its video-mode check is 11.x's (xor eax and a jump
@@ -372,6 +395,30 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
       },
       /* Izzysin's dump: 13.60's size, its own build, the same 438 import and export NIDs */
       .hand = {"libSceVrHand",1169572,"d91547dc56c719d80be06ef11efb8e5d2f7091bb2512c10b4e85948873ce3aa9"},
+      .hmd_sdk_plt = 0x67a30, .hmd_shader_va = 0x9cf00,
+      .hmd_sdk_orig = {0xff,0x25,0x82,0xc8,0x02,0},
+      .shader_src_dwords = 3501, .shader_out_dwords = 3853,
+      .vo_layout = 0x358d4, .vo_lookup = 0x10400, .vo_release = 0x103c0,
+      .vo_flags = {0x3007c,0x30018,0x30080,0x30084,0x30088},
+      .av = {
+        {0x41739b,6,{0x0f,0x84,0xfd,0,0,0},{0x66,0x0f,0x1f,0x44,0,0}},
+        {0x431ed8,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
+      },
+      .av_record = 1,
+    },
+    {
+      /* From damimimi's dumps. Every offset and both AV sites match 13.60 byte for byte; only
+       * the library builds differ. */
+      .version = 0x1340, .name = "13.40",
+      .libs = {
+        {"libSceAgcDriver",174736,"1d3c11ad4223ef7a405a3a643996799d07f7b287af41e1e208ccab242965b725"},
+        {"libSceAgc",383048,"951b7d52952523acd2e49603ad0b5d4aa25d5b267a5bbdca18ad0bba2c581724"},
+        {"libSceHmd2",853624,"fc36c37a5ac0e6cd69ba39d43af2870ad5366ad595687f2ad2c60c1463049e9d"},
+        {"libSceVrTracker2",1411164,"815694d038f752c3c22b6b8aff09681e026d82de4f56512733dc1335545a4c2a"},
+        {"libSceVideoOut",244964,"51036dd873f8c6f6a63ff45557e454277db0f53d511f2605b2640f5125caf018"},
+      },
+      /* damimimi's dump: 13.60's size, its own build, the same 438 import and export NIDs */
+      .hand = {"libSceVrHand",1169572,"79f6fbd5cfde548d18d71134c8d3bb544192a3eb540a1fe826f6ed734c7ccfac"},
       .hmd_sdk_plt = 0x67a30, .hmd_shader_va = 0x9cf00,
       .hmd_sdk_orig = {0xff,0x25,0x82,0xc8,0x02,0},
       .shader_src_dwords = 3501, .shader_out_dwords = 3853,
