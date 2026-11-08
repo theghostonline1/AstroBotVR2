@@ -49,7 +49,7 @@ Known limits:
   supported yet. If you start one, a notification tells you which copy it
   found.
 - Firmware **13.60, 13.20, 12.40, 11.60, 11.40, 9.00, 7.61 and 5.50**, plus
-  **13.42, 13.40, 13.00, 12.60, 12.20, 12.02, 12.00, 10.60, 10.20, 10.01, 9.60 and 8.40** (not tested on a console yet).
+  **13.42, 13.40, 13.00, 12.60, 12.20, 12.02, 12.00, 10.60, 10.20, 10.01, 9.60, 8.40 and 7.40** (not tested on a console yet).
   [docs/FIRMWARE-11.60.md](docs/FIRMWARE-11.60.md)
   has what each one needs. Firmware from before PS VR2 came out (like 4.03) doesn't have the
   PS VR2 parts of the system at all, so it can't work there.
@@ -67,7 +67,7 @@ Known limits:
 
 ## Requirements
 
-- A PS5 on firmware 13.60, 13.42, 13.40, 13.20, 13.00, 12.60, 12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 10.60, 10.20, 10.01, 9.60, 9.00, 8.40, 7.61 or 5.50, jailbroken, with kstuff (the payload loads
+- A PS5 on firmware 13.60, 13.42, 13.40, 13.20, 13.00, 12.60, 12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 10.60, 10.20, 10.01, 9.60, 9.00, 8.40, 7.61, 7.40 or 5.50, jailbroken, with kstuff (the payload loads
   fake-signed system libraries into the game) and an ELF payload loader
   (Payload Manager, etaHEN or elfldr on port 9021)
 - Astro Bot Rescue Mission, CUSA12392 v1.00, installed
@@ -328,7 +328,7 @@ The long version is in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
   `pt.c` and the fake-SELF format.
 - idlesauce, for [ps5-self-pager](https://github.com/idlesauce/ps5-self-pager).
 - js, for the 13.42 firmware files.
-- damimimi and marrinerwolverine, for the 13.40 and 9.60 firmware files, and my2centsurwelc for 12.60's.
+- damimimi and marrinerwolverine, for the 13.40 and 9.60 firmware files, my2centsurwelc for 12.60's and PRINC3 ALI for 7.40's.
 - sagacity and Vince559, for the 12.00 and 12.02 firmware files.
 - starman, GametimeUK and PerfectKiki, for the 10.01 and 10.20 hand tracking files.
 - AMD, for [FidelityFX CAS](https://github.com/GPUOpen-Effects/FidelityFX-CAS)

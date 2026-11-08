@@ -54,6 +54,28 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
       .av_record = 1,
     },
     {
+      /* From PRINC3 ALI's dumps (Discord, 11-07). Every offset, the Hmd2 shader (3616 dwords) and
+       * both AV sites match 7.61 byte for byte; only the library builds differ. No libSceVrHand
+       * dump: no hand tracking. */
+      .version = 0x740, .name = "7.40",
+      .libs = {
+        {"libSceAgcDriver",140432,"9351e6eaef301dfbd6b7fe6ba929858cd84b3dae67133729e760f9b02f5a1e1e"},
+        {"libSceAgc",308376,"a52a0a1e243bcfba71c662aee7fad5f6b258dd5af9cfd0df66a52be5c5be8b5a"},
+        {"libSceHmd2",1794280,"a2b7bced8f5563284d54d0632b325e0dd7ead449616dd2a1a71219803053cf47"},
+        {"libSceVrTracker2",1350876,"2644591a8ab7cf5a7166bbd4bee20a26b81d6fb79b29631642c0f234f75afcf2"},
+        {"libSceVideoOut",242812,"e5ba0efe56146b1d23d62b7a92d9d9c7162cf38b3eb47040ce1a1f050950864d"},
+      },
+      .hmd_sdk_plt = 0x10d8a0, .hmd_shader_va = 0x189000,
+      .hmd_sdk_orig = {0xff,0x25,0xb2,0x4c,0x07,0},
+      .shader_src_dwords = 3616, .shader_out_dwords = 3861,
+      .vo_layout = 0x35624, .vo_lookup = 0xf990, .vo_release = 0xf950,
+      .av = {
+        {0x415129,2,{0x74,0x26},{0xeb,0x26}},
+        {0x42c0c4,5,{0x48,0x89,0xdf,0x4c,0x89},{0x45,0x31,0xe4,0xeb,0x19}},
+      },
+      .av_record = 1,
+    },
+    {
       /* From tvk-source's dumps (the AV control service from the payload's own dump). Its AV
        * service is built like 5.50's: the layout gate is a short je made a jmp, and the
        * video-mode check clears its result (r12d) and leaves through the error path that loads
