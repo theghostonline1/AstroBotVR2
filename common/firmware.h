@@ -407,8 +407,8 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
       .av_record = 1,
     },
     {
-      /* From Charley's (fat) and Dark's (slim) dumps (Discord #requests, 11-09), byte-identical to each
-       * other. 12.60's code: Agc, AgcDriver, Hmd2, VideoOut and VrTracker2 differ from 12.60's by 25-26
+      /* From H1Vltg3's (Pro, Discord #ps5vr, 11-09, the first), Charley's (fat) and Dark's (slim) dumps,
+       * byte-identical to each other. 12.60's code: Agc, AgcDriver, Hmd2, VideoOut and VrTracker2 differ from 12.60's by 25-26
        * version/build bytes, Hmd2's SDK stub and shader are the same bytes, both AV sites hold the same
        * bytes with the same 128 around them; libSceVrHand is 12.60's size with its strings moved: hands on. */
       .version = 0x1270, .name = "12.70",

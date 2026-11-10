@@ -328,7 +328,7 @@ The long version is in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
   `pt.c` and the fake-SELF format.
 - idlesauce, for [ps5-self-pager](https://github.com/idlesauce/ps5-self-pager).
 - js, for the 13.42 firmware files.
-- damimimi and marrinerwolverine, for the 13.40 and 9.60 firmware files, my2centsurwelc for 12.60's, PRINC3 ALI for 7.40's, and Charley and Dark for 12.70's.
+- damimimi and marrinerwolverine, for the 13.40 and 9.60 firmware files, my2centsurwelc for 12.60's, PRINC3 ALI for 7.40's, and H1Vltg3, Charley and Dark for 12.70's.
 - sagacity and Vince559, for the 12.00 and 12.02 firmware files.
 - starman, GametimeUK and PerfectKiki, for the 10.01 and 10.20 hand tracking files.
 - AMD, for [FidelityFX CAS](https://github.com/GPUOpen-Effects/FidelityFX-CAS)
