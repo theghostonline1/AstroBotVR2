@@ -407,6 +407,31 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
       .av_record = 1,
     },
     {
+      /* From Charley's (fat) and Dark's (slim) dumps (Discord #requests, 11-09), byte-identical to each
+       * other. 12.60's code: Agc, AgcDriver, Hmd2, VideoOut and VrTracker2 differ from 12.60's by 25-26
+       * version/build bytes, Hmd2's SDK stub and shader are the same bytes, both AV sites hold the same
+       * bytes with the same 128 around them; libSceVrHand is 12.60's size with its strings moved: hands on. */
+      .version = 0x1270, .name = "12.70",
+      .libs = {
+        {"libSceAgcDriver",174688,"84aae5073582513dd489379cdee05644f47025f835b10adacfed5ac8aa5402e0"},
+        {"libSceAgc",366600,"ac6c018066efcf50c4dd871b59e02de97b5c1c743ee4df2789b3185c59dab52d"},
+        {"libSceHmd2",853624,"de704245d9ed1112c33d5aa65ef03045215e30ac8720aa4a879f15ef6c9fa731"},
+        {"libSceVrTracker2",1411164,"bf14572175e9964fc4c5f2f234ed129ba5fccbe1faf3ca7a9083e3730f1a3be0"},
+        {"libSceVideoOut",244964,"de692ea21d41ca19acb4533cc3cb83b5dc68aa5713ba818c3171b9912f764b08"},
+      },
+      .hand = {"libSceVrHand",1169572,"8187c3efcb20bad4fe0171c1a5d0ae127ba02ef91961f46e75506c740da6c647"},
+      .hmd_sdk_plt = 0x67420, .hmd_shader_va = 0x9cf00,
+      .hmd_sdk_orig = {0xff,0x25,0x92,0xce,0x02,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x358d4, .vo_lookup = 0x10470, .vo_release = 0x10430,
+      .vo_flags = {0x3007c,0x30018,0x30080,0x30084,0x30088},
+      .av = {
+        {0x41735b,6,{0x0f,0x84,0xfd,0,0,0},{0x66,0x0f,0x1f,0x44,0,0}},
+        {0x431eb8,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
+      },
+      .av_record = 1,
+    },
+    {
       /* From deadhead's dumps. Every offset and both AV sites match 13.20 and 13.60 byte for
        * byte; only the library builds differ. No libSceVrHand dump yet. */
       .version = 0x1300, .name = "13.00",

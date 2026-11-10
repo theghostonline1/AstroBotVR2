@@ -80,6 +80,9 @@ yet.
 - 13.42, 13.40, 13.20 and 13.00 match 13.60 the same way.
 - 7.40 matches 7.61 byte for byte at every offset, the Hmd2 shader and both AV sites; only the
   library builds differ. No libSceVrHand dump yet.
+- 12.70 is 12.60's code: five of the libraries differ from 12.60's only in 25-26 version bytes, the
+  Hmd2 SDK stub, shader and both AV sites are the same bytes, and libSceVrHand is 12.60's build with
+  its strings moved, so hand tracking is on.
 - 12.60 has 13.40's layout: the same shader address, VideoOut layout and flags, and both AV
   sites 0x40 and 0x20 earlier with the same bytes around them. Its Hmd2 shader is 3526 dwords,
   as 9.60's, and its libSceVrHand is 13.40's size with the same 438 NIDs.
