@@ -79,7 +79,9 @@ struct agent_header {
   u32 scenes;     /* written by the injector: 1 = its copies of the scene files are in
                    * /astrobotvr2/spx (shadows.txt, lod.txt) */
   u32 pads; /* written by the injector: the DualSense's triggers (pads.c: triggers.txt,
-             * triggerpad.txt) and 32 = hand tracking off (hand.c: hands.txt) */
+             * triggerpad.txt), 32 = hand tracking off (hand.c: hands.txt), the headset's motor
+             * (head.c: headbuzz.txt: 64 = off, bits 24..30 a test level), bit 31 = a notification
+             * at each change of the scene size (hooks.c: notifysize.txt) */
 };
 extern struct agent_header astro_hdr;
 
@@ -90,7 +92,8 @@ struct size_align {
 #define CMD_QUIT 1
 #define CMD_RESOLVE 2 /* injector: resolve every import slot that is still zero */
 #define CMD_STUB 5    /* injector: unbound imports of modules cmd_arg[0..3] -> unbound_stub */
-#define CMD_OVERRIDE 6 /* injector: module cmd_arg[0]'s import of NID (char *)cmd_arg[1] -> cmd_arg[2] */
+#define CMD_OVERRIDE 6 /* injector: module cmd_arg[0]'s import of NID (char *)cmd_arg[1] -> cmd_arg[2];
+                        * the slots patched back in cmd_arg[3] */
 #define CMD_STAGE 7 /* injector: make PS5 lib cmd_arg[0] (0-3) visible in the game's sandbox as
                      * /astrobotvr2/<name>; cmd_arg[1] = 1: done with it */
 #define CMD_SAVE_IPD 8 /* injector: keep cmd_arg[0] (micrometres) for the next start */
@@ -99,6 +102,8 @@ struct size_align {
                       * cmd_arg[3] = bytes read, -1 failed, -2 buffer too small */
 #define CMD_CAMERA 11 /* injector: cmd_arg[0] = 1: let the game open the headset cameras (raise its
                        * credentials), 0: done, its own back; cmd_arg[0] = 0 or -1 failed */
+#define CMD_FIND_MODULE 12 /* injector: the handle of the module named (char *)cmd_arg[0] back in
+                            * cmd_arg[3] (~0: none) */
 /* agent_request: the VR thread's bring-up only (cmd_arg[] set first, no lock); any thread once
  * hand tracking runs uses agent_call. */
 int agent_request(u32 cmd);

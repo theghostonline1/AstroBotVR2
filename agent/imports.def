@@ -13,9 +13,12 @@ libkernel.sprx           sceKernelTriggerUserEvent
 libkernel.sprx           sceKernelWaitEqueue
 libkernel.sprx           sceKernelLoadStartModule
 libkernel.sprx           sceKernelGetModuleInfo
+libkernel.sprx           sceKernelGetModuleList
 libkernel.sprx           sceKernelGetDirectMemorySize
 libkernel.sprx           sceKernelAllocateDirectMemory
 libkernel.sprx           sceKernelMapDirectMemory
+libkernel.sprx           sceKernelAvailableDirectMemorySize
+libkernel.sprx           sceKernelReleaseDirectMemory
 libkernel.sprx           sceKernelGetAppInfo
 libkernel.sprx           sceKernelIsPs4Process
 libkernel.sprx           sceKernelStat
@@ -65,6 +68,7 @@ libSceHmd2.sprx          sceHmd2ReprojectionDisableVrMode
 libSceHmd2.sprx          sceHmd2ReprojectionBeginFrame
 libSceHmd2.sprx          sceHmd2ReprojectionSetParam
 libSceHmd2.sprx          sceHmd2ReprojectionSetRenderConfig
+libSceHmd2.sprx          sceHmd2SetVibration
 libSceVrTracker2.sprx    sceVrTracker2QueryMemory
 libSceVrTracker2.sprx    sceVrTracker2Initialize
 libSceVrTracker2.sprx    sceVrTracker2RegisterDevice

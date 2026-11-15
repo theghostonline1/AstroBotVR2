@@ -79,5 +79,9 @@ sceFiosFileExistsSync
 # 120 fps: the game's frame timer and its GPU work's submits (hooks.c)
 sceKernelAddHRTimerEvent
 sceKernelDeleteHRTimerEvent
+# the game's direct memory: a block refused in its range comes from the container's extra segment (hooks.c; the reserve in vr2.c)
+sceKernelAllocateDirectMemory
+sceKernelReleaseDirectMemory
+sceKernelMemoryPoolExpand
 sceGnmSubmitCommandBuffers
 sceGnmSubmitAndFlipCommandBuffers

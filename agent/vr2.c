@@ -17,13 +17,18 @@ struct vo_buffer {
 };
 
 static int g_hmd = -1;
+int vr2_hmd_handle(void) { return g_hmd; }
 static int g_vh = -1;
 
 /* ---------------------------------------------------------------- helpers */
+/* 0 once the injector has patched a slot */
 int vr2_override(int handle, const char *nid, void *fn) {
   if (handle < 0)
     return -1;
-  return agent_call(CMD_OVERRIDE, (u64)handle, (u64)nid, (u64)fn, 0, 3000, 0, 0);
+  u64 patched = 0;
+  if (agent_call(CMD_OVERRIDE, (u64)handle, (u64)nid, (u64)fn, 0, 3000, 3, &patched) != 0)
+    return -1;
+  return patched ? 0 : -1;
 }
 
 struct mod_info {
@@ -38,23 +43,79 @@ struct mod_info {
   u8 rest[0x160 - 0x14c];
 };
 
-int vr2_find_module(const char *name) {
-  static struct mod_info mi;
-  size_t n = strlen(name) + 1;
-  for (int h = 0; h < 2000; h++) {
-    memset(&mi, 0, sizeof mi);
-    mi.size = sizeof mi;
-    if (sceKernelGetModuleInfo(h, &mi) == 0 && !memcmp(mi.name, name, n))
+/* The process's module handles: 0..1999 in order (sceKernelGetModuleInfo turns away the unused
+ * ones), then any handle sceKernelGetModuleList adds past them. The scan alone missed AvPlayer in
+ * two games of ten (its handle past 2000 there: the tutorial screens stayed blank), and the list
+ * alone lists fewer (Ghost VR: libScePad and the PS5 VideoOut went missing from it). The VR
+ * thread (the PS5 libraries' set-up) and the game's (AvPlayer's start) look modules up at the
+ * same time: everything here is on the stack. */
+#define SCAN_HANDLES 2000
+#define LISTED 256
+static int module_info(int h, struct mod_info *mi) {
+  memset(mi, 0, sizeof *mi);
+  mi->size = sizeof *mi;
+  return sceKernelGetModuleInfo(h, mi) == 0;
+}
+
+/* Each module handle in turn to fn, until it answers 1 (then that handle), else -1 */
+static int each_module(int (*fn)(int h, const struct mod_info *mi, void *arg), void *arg) {
+  struct mod_info mi;
+  for (int h = 0; h < SCAN_HANDLES; h++)
+    if (module_info(h, &mi) && fn(h, &mi, arg))
       return h;
-  }
+  int listed[LISTED];
+  size_t n = 0;
+  if (sceKernelGetModuleList && sceKernelGetModuleList(listed, LISTED, &n) == 0)
+    for (size_t i = 0; i < n && i < LISTED; i++)
+      if (listed[i] >= SCAN_HANDLES && module_info(listed[i], &mi) && fn(listed[i], &mi, arg))
+        return listed[i];
   return -1;
 }
 
+static int module_named(int h, const struct mod_info *mi, void *arg) {
+  (void)h;
+  const char *name = arg;
+  return !memcmp(mi->name, name, strlen(name) + 1);
+}
+
+/* A module the scan and the list both miss (AvPlayer's handle past the scan, the list giving
+ * 3 modules: blank tutorial videos in about one game of fifteen) is asked of the injector, which
+ * sees the process's whole module list; what it finds is kept, so a miss costs one round trip. */
+#define FOUND_KEPT 4
+static struct {
+  const char *name;
+  volatile int handle;
+} g_found[FOUND_KEPT];
+static volatile u32 g_found_n;
+
+static int same_name(const char *a, const char *b) {
+  while (*a && *a == *b)
+    a++, b++;
+  return *a == *b;
+}
+
+int vr2_find_module(const char *name) {
+  int h = each_module(module_named, (void *)name);
+  if (h >= 0)
+    return h;
+  for (u32 i = 0; i < FOUND_KEPT && i < g_found_n; i++)
+    if (g_found[i].name && same_name(g_found[i].name, name))
+      return g_found[i].handle;
+  u64 got = ~0ull;
+  if (agent_call(CMD_FIND_MODULE, (u64)name, 0, 0, 0, 3000, 3, &got) != 0 || got > 0x7fffffff) {
+    LOG("vr2: %s not found, by the agent's search or the injector's", name);
+    return -1;
+  }
+  LOG("vr2: %s is module %d (past the agent's search; the injector's list)", name, (int)got);
+  u32 i = __atomic_fetch_add(&g_found_n, 1, __ATOMIC_RELAXED);
+  if (i < FOUND_KEPT)
+    g_found[i].handle = (int)got, g_found[i].name = name;
+  return (int)got;
+}
+
 u64 vr2_module_base(int handle) {
-  static struct mod_info mi;
-  memset(&mi, 0, sizeof mi);
-  mi.size = sizeof mi;
-  return handle >= 0 && sceKernelGetModuleInfo(handle, &mi) == 0 ? mi.seg[0].addr : 0;
+  struct mod_info mi;
+  return handle >= 0 && module_info(handle, &mi) ? mi.seg[0].addr : 0;
 }
 
 /* CPU and GPU readable and writable direct memory of one memory type */
@@ -73,6 +134,93 @@ void *vr2_dalloc_type(size_t size, size_t align, int type) {
 }
 
 /* ... of the first type that is available */
+/* ---------------------------------------------------------------- the reserve
+ * A PS4 game's direct-memory container on PS5 holds 512 MB more than the size the game is told:
+ * the segment the kernel sets up for SISR, at offsets 0x4000000000 + the game's size, which
+ * nothing allocates (Ghost VR, theghostonline, GPL-3.0-or-later: ps4/agent/vr2.c reserve_hidden;
+ * SummerLessonVR2's steps of it). PS VR2's buffers go there: the reprojection's work and the
+ * headset's display buffers, the head tracker's work, the reprojection shader, the TV mirror, so
+ * the game keeps its whole range for its own pools and heap (at 2000x2136 a level came up short
+ * with them beside it). The rest of the segment serves blocks the game is refused in its own
+ * range (hooks.c). Never hand tracking's work and pool: with them in the segment the game stopped
+ * inside VrHand's start, credentials raised (SummerLessonVR2 2026-11-04; Ghost VR's hand.c says
+ * the same). */
+#define RESERVE_MB 160 /* PS VR2's buffers take ~153 MB; the remaining ~350 MB is the game's */
+struct vr2_reserve g_reserve;
+void vr2_reserve_init(void) {
+  u64 total = (u64)sceKernelGetDirectMemorySize(), size = (u64)RESERVE_MB << 20;
+  s64 base = 0x4000000000ll + (s64)total, top = base + 0x20000000ll, phys = 0, at = 0;
+  u64 avail = 0;
+  void *va = 0;
+  s32 q = sceKernelAvailableDirectMemorySize ? sceKernelAvailableDirectMemorySize(base, top, 0x200000,
+                                                                                  &at, &avail)
+                                             : -1;
+  s64 gat = 0;
+  u64 gavail = 0;
+  s32 gq = sceKernelAvailableDirectMemorySize
+               ? sceKernelAvailableDirectMemorySize(0, (s64)total, 0x10000, &gat, &gavail) : -1;
+  LOG("reserve: %lu MB direct memory, the game's range: %lu MB free in one piece at 0x%lx (0x%x); "
+      "the extra segment 0x%lx-0x%lx: %lu MB free in one piece at 0x%lx (0x%x)",
+      total >> 20, gavail >> 20, gat, gq, base, top, avail >> 20, at, q);
+  int rc = sceKernelAllocateDirectMemory(top - (s64)size, top, size, 0x200000, 0, &phys);
+  int mrc = rc == 0 ? sceKernelMapDirectMemory(&va, size, 0x33, 0, phys, 0x200000) : -1;
+  int ok = 0;
+  if (rc == 0 && mrc == 0 && va) {
+    volatile u8 *b = va;
+    b[0] = 0x5a, b[size - 1] = 0xa5;
+    ok = b[0] == 0x5a && b[size - 1] == 0xa5;
+    b[0] = 0, b[size - 1] = 0;
+  }
+  LOG("reserve: %u MB at the top of the extra segment: allocate -> 0x%x at 0x%lx, map -> 0x%x at %p, "
+      "first and last byte %s", RESERVE_MB, rc, phys, mrc, va,
+      ok ? "written and read back" : "NOT usable: PS VR2's buffers from the game's range");
+  if (ok) { /* the mirror thread's first vr2_ralloc comes after gen1's queue-ready flag, which
+               the VR thread sets later than this: these stores reach it through that */
+    g_reserve.va = va, g_reserve.phys = phys, g_reserve.size = size, g_reserve.used = 0;
+    g_reserve.spare_lo = base;
+    __atomic_store_n(&g_reserve.spare_hi, phys, __ATOMIC_RELEASE); /* the gate (hooks.c) last */
+  } else if (rc == 0 && sceKernelReleaseDirectMemory) {
+    sceKernelReleaseDirectMemory(phys, size); /* allocated and not usable: given back */
+  }
+}
+
+/* a piece of the reserve, cleared, as vr2_dalloc gives one (0 when there is none, or no room;
+ * an alignment past the mapping's own 2 MB is not promised: the game's range then) */
+void *vr2_ralloc(size_t size, size_t align) {
+  static volatile u32 lock;
+  if (!g_reserve.va || align > 0x200000)
+    return 0;
+  size = (size + 0xffff) & ~(size_t)0xffff;
+  if (align < 0x10000)
+    align = 0x10000;
+  while (__atomic_exchange_n(&lock, 1, __ATOMIC_ACQUIRE))
+    sceKernelUsleep(100);
+  u64 at = (g_reserve.used + align - 1) & ~(u64)(align - 1);
+  void *va = 0;
+  if (at + size <= g_reserve.size) {
+    va = g_reserve.va + at;
+    g_reserve.used = at + size;
+  }
+  u64 used = g_reserve.used;
+  __atomic_store_n(&lock, 0, __ATOMIC_RELEASE);
+  if (va) {
+    memset(va, 0, size);
+    LOG("reserve: %lu KB at +0x%lx, %lu of %lu MB used", (u64)size >> 10, at, used >> 20,
+        g_reserve.size >> 20);
+  } else {
+    LOG("reserve: no room for %lu KB (%lu of %lu MB used): the game's range instead",
+        (u64)size >> 10, used >> 20, g_reserve.size >> 20);
+  }
+  return va;
+}
+
+/* the reserve first, else the game's range */
+void *vr2_dalloc_pref(size_t size, size_t align, const char *what) {
+  void *va = vr2_ralloc(size, align);
+  LOG("reserve: %s, %lu KB, %s", what, (u64)size >> 10, va ? "in the reserve" : "in the game's range");
+  return va ? va : vr2_dalloc(size, align);
+}
+
 void *vr2_dalloc(size_t size, size_t align) {
   static const int types[] = {0, 3, 10, 12};
   for (unsigned t = 0; t < sizeof types / sizeof types[0]; t++) {
@@ -176,7 +324,8 @@ static void wait_headset_ready(void) {
 static int output_init(void) {
   struct size_align wb = sceHmd2ReprojectionQueryBufferSizeAlign();
   struct size_align db = sceHmd2ReprojectionQueryDisplayBufferSizeAlign();
-  void *work = vr2_dalloc(wb.size, wb.align), *disp = vr2_dalloc(db.size, db.align);
+  void *work = vr2_dalloc_pref(wb.size, wb.align, "the reprojection's work"),
+       *disp = vr2_dalloc_pref(db.size, db.align, "the headset's display buffers");
   if (!work || !disp)
     return -1;
   u8 rp[72];
@@ -220,7 +369,8 @@ static int tracker_init(void) {
   u32 qparam[8] = {0x20, 0}, qout[8] = {0};
   if (sceVrTracker2QueryMemory(qparam, qout) != 0)
     return -1;
-  void *twork = vr2_dalloc(qout[1], qout[2] > 0x10000 ? qout[2] : 0x10000);
+  void *twork = vr2_dalloc_pref(qout[1], qout[2] > 0x10000 ? qout[2] : 0x10000,
+                                "the head tracker's work");
   if (!twork)
     return -1;
   const u64 mask = 0x30; /* CPUs 4 and 5, which a PS4 process may use */
@@ -370,6 +520,7 @@ static void game_loop(void) {
     /* PS VR2's attachment sensor: once the headset has been on for 2 s (strap done), the seat
      * is where the player is. A game started with the headset off took its seat elsewhere. */
     u64 now = sceKernelGetProcessTime();
+    head_watchdog_try(now); /* the motor's cap even while the game reads no pad (a pause, a load) */
     if (now >= next_mount) {
       u8 info[64];
       memset(info, 0, sizeof info);
@@ -380,12 +531,17 @@ static void game_loop(void) {
         LOG("vr2: headset status %u (rc 0x%x, worn %u)", *(u32 *)info, irc, info[20]);
         last_status = *(u32 *)info;
       }
-      if (irc == 0 && (int)(info[20] != 0) != mounted) {
-        LOG("vr2: headset %s", mounted < 0 ? (info[20] ? "on" : "off")
-                                           : (info[20] ? "put on" : "taken off"));
-        settle_at = mounted == 0 && info[20] ? now + 2000000 : 0;
-        mounted = info[20] != 0;
+      int worn = info[20] != 0 || (g_test & TEST_MOUNTED) != 0; /* test.txt: counted as worn */
+      if (irc == 0 && worn != mounted) {
+        LOG("vr2: headset %s", mounted < 0 ? (worn ? "on" : "off")
+                                           : (worn ? "put on" : "taken off"));
+        settle_at = mounted == 0 && worn ? now + 2000000 : 0;
+        mounted = worn;
         g_vr.hmd_off = !mounted; /* the game pauses (hooks.c) */
+        if (mounted)
+          head_worn();
+        else
+          head_off();
       }
     }
     static u64 audio_at;
@@ -414,6 +570,9 @@ static void game_loop(void) {
      * count, held every frame after the first late one for good; a 0.25 ms wait before the
      * flip cost repeats on frames that would have made it.) */
     static u32 last_vrf, build_at_pass, checked, releases_seen, misses;
+#ifndef RELEASE
+    static u32 built_frame_at_pass; /* the `hv:` trace */
+#endif
     static u64 last_pass_us, last_pass_flip;
     static int last_after_flip;
     u32 built = 0, nb = gen1_last_built(&built);
@@ -423,14 +582,21 @@ static void game_loop(void) {
     int unbuilt = last_vrf && built != 0 && built < last_vrf;
     if (last_vrf && !checked && (seen || last_after_flip)) {
       checked = 1; /* once per pass: was it taken? */
+      int late = 0;
       if (seen && built >= last_vrf) {
         releases_seen = g_release_n, misses = 0;
       } else {
         if (g_release_n != releases_seen && ++misses >= 3)
           releases_seen = g_release_n, misses = 0;
         if (g_release_n == releases_seen)
-          g_late_pass = 1;
+          g_late_pass = late = 1;
       }
+#ifndef RELEASE
+      if (g_test & TEST_FRAMES) /* the trace: the verdict, and the wait from the pass to a build */
+        LOG("hv: %u seen %d built %u (at pass %u) after %d wait %ld %s", last_vrf, seen, built,
+            built_frame_at_pass, last_after_flip,
+            seen ? (s64)(gen1_last_built_at() - last_pass_us) : -1, late ? "LATE" : "ok");
+#endif
     }
     int hold = w != last && unbuilt;
     static u64 held_since; /* a hold is bounded: Hmd2 may stop building (the headset dark) */
@@ -528,6 +694,12 @@ static void game_loop(void) {
       last_pass_us = sceKernelGetProcessTime(), last_pass_flip = gen1_last_flip();
       last_after_flip = last_pass_flip && last_pass_us > last_pass_flip &&
                         last_pass_us - last_pass_flip < 4000;
+#ifndef RELEASE
+      built_frame_at_pass = built;
+      if (g_test & TEST_FRAMES)
+        LOG("hp: %u at %lu flip %lu after %d built %u", last_vrf, last_pass_us, last_pass_flip,
+            last_after_flip, built);
+#endif
     }
     if ((rc || r1 || r2) && errors++ < 20)
       LOG("vr2: frame %lu: begin 0x%x, set 0x%x, flip 0x%x", frame, rc, r1, r2);
@@ -542,6 +714,9 @@ static void *vr2_thread(void *arg) {
     LOG("vr2: no GCN reprojection shader (the payload could not build it)");
     return 0;
   }
+  /* the reserve once the game has made its own pools and maps (made at its start, its mapping
+   * would take address space before the game's) */
+  vr2_reserve_init();
   hooks_video_queues(); /* before the PS5 libraries: see hooks.c */
   if (load_stack() != 0 || open_hmd() != 0) {
     LOG("vr2: the PS VR2 libraries could not be started");
@@ -551,6 +726,7 @@ static void *vr2_thread(void *arg) {
     return 0;
   }
   wait_headset_ready();
+  head_ready();
   if (tracker_init() != 0)
     LOG("vr2: no head tracking");
   pads_start();
@@ -561,6 +737,7 @@ static void *vr2_thread(void *arg) {
   if (g_tracker_ok)
     hand_start();
   game_loop();
+  head_off();
   return 0;
 }
 

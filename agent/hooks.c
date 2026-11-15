@@ -154,8 +154,13 @@ static int vbl_sleep(u64 until, int on_flip);
  *    the frame). On PS VR, two fires a 16.7 ms frame; here 3 ms of every 8.34 lost before the
  *    GPU starts, which takes 6-7 ms in busy scenes. The timer's delay is given instead: the
  *    floor for the first fire, and for the second one that has the frame done JIT_MARGIN before
- *    the first refresh it can make, from the longest of its last JIT_RING frames' GPU times
- *    (first command buffer to GPU-done event) and the time the frame in flight has taken so far
+ *    the first refresh it can make, from the longest of its last JIT_EST_N frames' GPU times
+ *    (first command buffer to GPU-done event; the last 4: with the last 16, the estimate stayed
+ *    3-4 ms high for 16 frames after a drop in load, a size step down or a lighter scene, and
+ *    in that window vr2.c saw passes miss their build and released frames a refresh later: all
+ *    32 whole-sixtieth gaps in a traced replay at 2400, 0.11 % of refreshes repeated; over the
+ *    same trace a 4-frame window is 2 ms stale on 35 frames to 16's 123, one more frame at
+ *    risk of running late; measured twice, 0.07 %) and the time the frame in flight has taken so far
  *    (busy scenes: at once; light ones: late enough that no frame is done early, which with the
  *    next would be two for one refresh and one never shown). Frames reach Hmd2 in order, one a
  *    refresh (vr2.c). frametimer.txt saying 0 leaves the game's own.
@@ -165,6 +170,25 @@ static int vbl_sleep(u64 until, int on_flip);
  *  - It paces on the refresh count: only the flip's event is counted and timed in the flip
  *    status; the other two are wakes alone. */
 static int at_120(void) { return astro_hdr.frame_pace == 1 && astro_hdr.refresh_hz != 90; }
+/* 120 fps while Hmd2 flips. Before its first flip the just-in-time timer had nothing to aim at
+ * (every arm the 300 us floor) and each GPU-done event woke the next frame at once: the game ran
+ * unpaced (221 frames a second here, ~1300 on a PS5 Pro) while the PS VR2 libraries loaded, and on
+ * that console the system ended it (issue #23). The same holds if its flips stop (the output
+ * restarted, Hmd2 not building), so it counts as flipping with a flip in the last 50 ms, six
+ * refreshes. A stall in the game doesn't stop them: Hmd2 flips the frame it has again (hooks_flip,
+ * "shown again"). Otherwise the game keeps its own timer and the vblank thread's 120 Hz clock:
+ * 60 fps. The flip and the time it was judged at go back to the caller, read once. */
+#define FLIP_LIVE_US 50000
+static int at_120_live(u64 *flip_out, u64 *now_out) {
+  if (!at_120())
+    return 0;
+  u64 flip = gen1_last_flip(), now = now_us();
+  if (flip_out)
+    *flip_out = flip;
+  if (now_out)
+    *now_out = now;
+  return flip && now >= flip && now - flip < FLIP_LIVE_US;
+}
 #define PERIOD_120 8341 /* us: 119.88 Hz */
 /* the vblank thread's own queue, woken as Hmd2 flips (gen1.c): its refresh event follows the
  * flip within microseconds, where polling every 200 us had it 0.2-0.7 ms late */
@@ -178,8 +202,13 @@ void hooks_wake(void) {
 __attribute__((used)) volatile u32 g_frame_timer = 1; /* 0: the game's own 3 ms (frametimer.txt) */
 #define JIT_MARGIN 1500 /* Hmd2 takes a frame up to ~0.15 ms before the flip (measured) */
 #define JIT_FLOOR 300
-#define JIT_RING 16
+#define JIT_RING 16  /* kept for the 10 s report's "GPU up to" */
+#define JIT_EST_N 4  /* the frames the timer's estimate is taken from */
 static u32 g_gpu_ring[JIT_RING], g_gpu_i;      /* the last frames' GPU time, first submit -> GPU done */
+/* test.txt `frames`: the last just-in-time decision (the timer's arm: since the flip, the GPU
+ * estimate, the delay given, the refreshes aimed past the flip), and the arm's flip time */
+static volatile u32 g_jit_x, g_jit_est, g_jit_give, g_jit_k;
+static volatile u64 g_jit_flip;
 static volatile u32 g_fires_since_submit;      /* the game's frame timer, since its last submit */
 static volatile u64 g_first_sub;               /* the frame's first command buffer; 0 once handed over */
 static volatile u64 g_last_eop;                /* the game's last GPU-done event (the handover waits
@@ -192,9 +221,11 @@ static volatile u32 g_shown, g_repeated;       /* Hmd2's flips: a new frame, the
 /* Hmd2 flipped the headset (gen1.c): the vblank thread's wake, and what the flip shows */
 void hooks_flip(u32 flip_arg) {
   static u32 last;
-  if (flip_arg == last)
+  if (flip_arg == last) {
     g_repeated++;
-  else
+    if (g_test & TEST_FRAMES) /* rare: the lock's spin is not paid at every refresh */
+      LOG("fr: again %u at %lu", flip_arg, now_us());
+  } else
     g_shown++, last = flip_arg;
   hooks_wake();
 }
@@ -304,9 +335,48 @@ static void game_time_step(u64 now) {
   *(volatile u64 *)(g + GAME_FRAME_US) = (u64)(g_step.step * 1e6);
 }
 
+/* The payload set the game's resolution budget (main.c patch_budget: the step-down thresholds in
+ * its table of sizes, the climb budget where it keeps 1000) for the refresh framerate.txt asked
+ * for. Where the agent goes back to 60 fps at runtime, the frame is `factor` times longer, so
+ * the thresholds and the climb budget are scaled by that (left alone where they are the game's
+ * own: budget.txt off). The table is in the eboot's read-only data: made writable first. */
+#define DMS(d) (u32)(d), (u32)((d) * 10) % 10 /* a double as "%u.%u" */
+#define GAME_RES_TABLE 0x1645040 /* 32 bytes a size: name, pixels, two thresholds */
+#define GAME_RES_STOCK_T6 0x4030aaaaaaaaaaabull /* 16.67 ms: the largest size's, stock */
+static const u32 k_game_res_stepup[2] = {0x12b0420, 0x12b0438};
+/* budget.txt off (or its place not the stock bytes): the largest size's line left at the stock */
+static int game_res_own(const u8 *g) {
+  return *(volatile const u64 *)(g + GAME_RES_TABLE + 32 * 6 + 0x10) == GAME_RES_STOCK_T6;
+}
+static void game_res_rescale(double factor) {
+  u8 *g = (u8 *)astro_hdr.game_base;
+  if (!g)
+    return;
+  if (game_res_own(g))
+    return; /* the game's own rule */
+  /* the table is data (read-write); the 1000 is in the eboot's read-execute segment, which
+   * keeps its execute bit */
+  u64 page = (u64)(g + GAME_RES_TABLE) & ~0x3fffull;
+  if (sceKernelMprotect((void *)page, 0x8000, 3) != 0 ||
+      sceKernelMprotect((void *)((u64)(g + k_game_res_stepup[0]) & ~0x3fffull), 0x4000, 7) != 0) {
+    LOG("hmd: the game's resolution budget stays as set for the refresh asked for (mprotect)");
+    return;
+  }
+  for (int l = 3; l <= 6; l++)
+    for (int k = 0x10; k <= 0x18; k += 8)
+      *(volatile double *)(g + GAME_RES_TABLE + 32 * l + k) *= factor;
+  for (int i = 0; i < 2; i++)
+    *(volatile double *)(g + k_game_res_stepup[i]) *= factor;
+  LOG("hmd: the game's resolution budget scaled by %u.%u for the longer frame: its scene size "
+      "steps down above %u.%u ms",
+      DMS(factor), DMS(*(volatile double *)(g + GAME_RES_TABLE + 32 * 6 + 0x10)));
+}
+
 /* PS VR2 refused its 90 Hz mode (vr2.c): a frame every two refreshes at 120 Hz, the game's own
  * sixtieth back (once more after any step a frame was already taking) */
 void game_time_stock(void) {
+  if (astro_hdr.frame_pace == 1) /* from a frame a refresh (11.1 ms at 90 Hz) to two (16.7) */
+    game_res_rescale((astro_hdr.refresh_hz == 90 ? 90.0 : 120.0) / 60.0);
   astro_hdr.refresh_hz = 0;
   astro_hdr.frame_pace = 2;
   for (int i = 0; i < 2; i++) {
@@ -345,6 +415,161 @@ static void game_time_report(u32 handed) {
   g_step.real = g_step.stepped = 0, g_step.frames = g_step.held = 0;
 }
 
+/* The game's variable resolution: its controller (a pointer at 0x2dff9e0; +4 the size in use, 3
+ * to 6 in its table of sizes, +8 the scene's and +0x10 the frame's GPU time in ms from its own
+ * timestamps, refreshed every second frame; payload: budget.txt), read once a frame. Every
+ * change of size is logged with the times, and every 10 s the frames at each size and the
+ * times' peaks: the game's own split of its GPU time, the scene and the rest. */
+#define GAME_RES_CTRL 0x2dff9e0
+#define GAME_RES_WIDTHS 0x12da900 /* u32 [7]: each size's width, as the payload set them */
+#define OPT_NOTIFY_SIZE 0x80000000u /* astro_hdr.pads: notifysize.txt (payload pad_options) */
+
+/* notifysize.txt: a PS5 notification at each change of the scene size. Asking the injector for
+ * one waits for it (tens of ms), so a thread of its own does it, never the game's: the change is
+ * left in g_size_note and the thread shows the newest at most every 2 s, with how many came
+ * since the last one shown. */
+static volatile u32 g_size_note_seq, g_size_note_from, g_size_note_to;
+static void *size_note_thread(void *arg) {
+  (void)arg;
+  static char msg[96];
+  u32 shown = 0;
+  while (g_shared.cmd != CMD_QUIT) { /* the injector gone: no one to show them */
+    sceKernelUsleep(100000);
+    u32 seq = __atomic_load_n(&g_size_note_seq, __ATOMIC_ACQUIRE);
+    if (seq == shown)
+      continue;
+    const u32 *w = (const u32 *)((const u8 *)astro_hdr.game_base + GAME_RES_WIDTHS);
+    u32 from = g_size_note_from, to = g_size_note_to, n = seq - shown;
+    u32 wf = from < 7 ? w[from] : 0, wt = to < 7 ? w[to] : 0;
+    int len = 0;
+    const char *head = wt < wf ? "Resolution down: " : "Resolution up: ";
+    for (const char *p = head; *p; p++)
+      msg[len++] = *p;
+    u32 vals[2] = {wf, wt};
+    for (int k = 0; k < 2; k++) {
+      char d[12];
+      int nd = 0;
+      u32 v = vals[k];
+      do
+        d[nd++] = (char)('0' + v % 10), v /= 10;
+      while (v && nd < 11);
+      while (nd)
+        msg[len++] = d[--nd];
+      if (!k)
+        msg[len++] = ' ', msg[len++] = '-', msg[len++] = '>', msg[len++] = ' ';
+    }
+    if (n > 1) {
+      const char *tail = " (and earlier changes)";
+      for (const char *p = tail; *p; p++)
+        msg[len++] = *p;
+    }
+    msg[len] = 0;
+    agent_call(CMD_NOTIFY, (u64)msg, 0, 0, 0, 3000, 0, 0);
+    shown = seq;
+    sceKernelUsleep(1900000);
+  }
+  return 0;
+}
+
+static void size_note(u32 from, u32 to) {
+  if (!(astro_hdr.pads & OPT_NOTIFY_SIZE))
+    return;
+  static volatile u32 started;
+  if (!__atomic_exchange_n(&started, 1, __ATOMIC_ACQ_REL)) {
+    u8 attr[64], thr[16];
+    scePthreadAttrInit(attr);
+    scePthreadAttrSetstacksize(attr, 64 * 1024);
+    int rc = scePthreadCreate(thr, attr, size_note_thread, 0, "AstroBotVR2 size notes");
+    scePthreadAttrDestroy(attr);
+    LOG("hmd: size change notifications on (thread 0x%x)", rc);
+  }
+  g_size_note_from = from, g_size_note_to = to;
+  __atomic_add_fetch(&g_size_note_seq, 1, __ATOMIC_RELEASE);
+}
+
+/* The controller and its fields as they stand: NULL without a controller or with nonsense in
+ * it (game_res_watch below, and the `frames` trace) */
+static const u8 *game_res_peek(u32 *lv, double *scene, double *frame) {
+  const u8 *g = (const u8 *)astro_hdr.game_base;
+  if (!g)
+    return NULL;
+  const u8 *c = *(const u8 *const volatile *)(g + GAME_RES_CTRL);
+  if (!c)
+    return NULL;
+  *lv = *(const volatile u32 *)(c + 4);
+  *scene = *(const volatile double *)(c + 8), *frame = *(const volatile double *)(c + 0x10);
+  return *lv <= 7 && *scene >= 0 && *frame >= 0 && *scene <= 1000 && *frame <= 1000 ? c : NULL;
+}
+
+static struct {
+  u32 level, frames[8], n, over, agent_n;
+  double scene_max, frame_max, scene_sum, frame_sum;
+  u64 agent_sum; /* the agent's own measure of the same frames (us): first submit to GPU done */
+} g_res;
+
+static void game_res_watch(void) {
+  const u8 *g = (const u8 *)astro_hdr.game_base;
+  u32 lv;
+  double scene, frame;
+  const u8 *c = game_res_peek(&lv, &scene, &frame);
+  if (!c)
+    return;
+  /* A frame with no scene (a load, a blank: the game's times read 0) passes the game's climb
+   * test for nothing, so after a load the game came up at its largest size and dropped at the
+   * first real frame (play-budget-lod2.log). Its count of fitting updates (+0x1c) is reset while
+   * the scene reads under a millisecond: a climb needs two seconds of real frames. */
+  if (scene < 1.0 && !game_res_own(g))
+    *(volatile u32 *)(c + 0x1c) = 0; /* not with budget.txt off: the game's own rules */
+  g_res.frames[lv]++;
+  g_res.n++, g_res.scene_sum += scene, g_res.frame_sum += frame;
+  /* over the frame's time: the refresh (119.88 or 89.91 Hz), twice that at the game's own 60 */
+  double period = (astro_hdr.frame_pace == 2 ? 2.0 : 1.0) * 1001.0 /
+                  (astro_hdr.refresh_hz == 90 ? 90 : 120);
+  if (frame > period)
+    g_res.over++;
+  if (scene > g_res.scene_max)
+    g_res.scene_max = scene;
+  if (frame > g_res.frame_max)
+    g_res.frame_max = frame;
+  if (lv != g_res.level) {
+    if (g_res.level)
+      size_note(g_res.level, lv);
+    if (g_res.level)
+      LOG("hmd: the game's scene size: step %u -> %u (its GPU times: the scene %u.%u ms, the "
+          "frame %u.%u ms; size %d of %d..%d from its base)",
+          g_res.level, lv, DMS(scene), DMS(frame), *(const volatile s32 *)(c + 0x20),
+          *(const volatile s32 *)(c + 0x2c), *(const volatile s32 *)(c + 0x28));
+    g_res.level = lv;
+  }
+  static int shown;
+  if (!shown) { /* once: the budget patch's constants as the game has them (payload: main.c) */
+    shown = 1;
+    double k = *(const volatile double *)(g + 0x12b0420),
+           m = *(const volatile double *)(g + 0x12b0418),
+           t6 = *(const volatile double *)(g + 0x1645040 + 32 * 6 + 0x10);
+    LOG("hmd: the game's variable resolution: climb budget %u.%u (/60), margin %u.%u, the "
+        "largest size's threshold %u.%u ms, hold 0x%x, clock multiplier 0x%lx",
+        DMS(k), DMS(m), DMS(t6), *(const volatile u8 *)(g + 0xf309e7),
+        *(const volatile u64 *)(g + 0xf90314));
+  }
+}
+
+static void game_res_report(void) {
+  if (!g_res.level)
+    return;
+  double n = g_res.n ? g_res.n : 1, an = g_res.agent_n ? g_res.agent_n : 1;
+  LOG("hmd: the game's scene size in the last 10 s: step 6 for %u frames, 5 for %u, 4 for %u, 3 "
+      "for %u; its own GPU times: the scene %u.%u ms on average (up to %u.%u), a frame %u.%u "
+      "(up to %u.%u), %u frames over a refresh; the agent's: %u.%u ms a frame on average",
+      g_res.frames[6], g_res.frames[5], g_res.frames[4], g_res.frames[3],
+      DMS(g_res.scene_sum / n), DMS(g_res.scene_max), DMS(g_res.frame_sum / n),
+      DMS(g_res.frame_max), g_res.over, DMS(g_res.agent_sum / an / 1000.0));
+  for (int i = 0; i < 8; i++)
+    g_res.frames[i] = 0;
+  g_res.n = g_res.over = g_res.agent_n = 0, g_res.agent_sum = 0;
+  g_res.scene_max = g_res.frame_max = g_res.scene_sum = g_res.frame_sum = 0;
+}
+
 static s32 h_sceHmdReprojectionStart(const struct hmd_reprojection_param *p,
                                      const struct hmd_tracker_state *ts, s64 flip_arg,
                                      s32 option) {
@@ -356,12 +581,14 @@ static s32 h_sceHmdReprojectionStart(const struct hmd_reprojection_param *p,
     static u32 n0;
     u64 now = sceKernelGetProcessTime();
     game_time_step(now);
+    game_res_watch();
     if (!since)
       since = now, n0 = n;
     else if (now - since >= 10000000) {
       u32 d = n - n0;
       LOG("hmd: the game drew %u frames in the last 10 s (%u.%u a second)", d, d / 10, d % 10);
       game_time_report(d);
+      game_res_report();
       since = now, n0 = n;
     }
   }
@@ -388,8 +615,21 @@ static s32 h_sceHmdReprojectionStart(const struct hmd_reprojection_param *p,
        without one in between), for the frame timer */
     u64 fs = g_first_sub, t = now_us(), eop = g_last_eop;
     g_first_sub = 0;
-    if (fs && t > fs && t - fs < 50000)
-      g_gpu_ring[g_gpu_i++ % JIT_RING] = (u32)((eop > fs && eop < t ? eop : t) - fs);
+    u32 d = 0;
+    if (fs && t > fs && t - fs < 50000) {
+      d = (u32)((eop > fs && eop < t ? eop : t) - fs);
+      g_gpu_ring[g_gpu_i++ % JIT_RING] = d;
+      g_res.agent_sum += d, g_res.agent_n++;
+    }
+    if (g_test & TEST_FRAMES) { /* test.txt `frames`: this frame, as handed over */
+      u32 lv = 0;
+      double scene = 0, frame = 0;
+      int ok = game_res_peek(&lv, &scene, &frame) != NULL;
+      LOG("ft: %ld at %lu gpu %u lv %u scene %u.%u frame %u.%u sub %lu eop %lu jit x %u est %u give "
+          "%u k %u flip %lu late %u rel %u%s",
+          flip_arg, t, d, lv, DMS(scene), DMS(frame), fs, eop, g_jit_x, g_jit_est, g_jit_give,
+          g_jit_k, g_jit_flip, g_late_pass, g_release_n, ok ? "" : " (no controller)");
+    }
   }
   vr2_frame_ready(); /* the hand-off thread (vr2.c) passes it to Hmd2 at once */
   /* The PS VR reprojection zeroes the label of every frame older than the newest once it is
@@ -602,7 +842,7 @@ static s32 h_sceKernelWaitEqueue(void *eq, u8 *ev, s32 num, s32 *out, u32 *timo)
     wake_after_flip();
   s32 rc = CALL_ORIG(s32(*)(void *, u8 *, s32, s32 *, u32 *), sceKernelWaitEqueue, eq, ev, num, out,
                      timo);
-  int echo = 0;
+  int echo = 0, live = -1; /* judged once, at the first timer or GPU-done event */
   if (rc == 0 && vbl && ev && out)
     for (s32 i = 0; i < *out; i++) {
       u8 *e = ev + (u64)i * 32; /* struct kevent: ident, filter, flags, fflags, data, udata */
@@ -612,11 +852,24 @@ static s32 h_sceKernelWaitEqueue(void *eq, u8 *ev, s32 num, s32 *out, u32 *timo)
         *(u64 *)e = 1; /* SCE_VIDEO_OUT_EVENT_VBLANK */
         *(s16 *)(e + 8) = EVFILT_VIDEO_OUT_;
         *(u64 *)(e + 16) = g_vr.vbl_count;
-      } else if (at_120()) {
-        if (ident == FRAME_TIMER_IDENT && filter == EVFILT_HRTIMER_)
+      } else {
+        int timer = ident == FRAME_TIMER_IDENT && filter == EVFILT_HRTIMER_;
+        int eop = ident == GFX_EOP_IDENT && filter == EVFILT_GRAPHICS_CORE_;
+        if (!timer && !eop)
+          continue;
+        if (eop)
+          g_last_eop = now_us(); /* the GPU's time (the submit hook), live or not */
+        if (live < 0) {
+          live = at_120_live(0, 0);
+          if (!live)
+            g_late_pass = 0; /* a later release asked for before a gap: its refresh has gone */
+        }
+        if (!live)
+          continue;
+        if (timer)
           g_fires_since_submit++;
-        else if (ident == GFX_EOP_IDENT && filter == EVFILT_GRAPHICS_CORE_)
-          echo = 1, g_last_eop = now_us(); /* its frame may be drawn: a refresh wake, for the handover */
+        else
+          echo = 1; /* its frame may be drawn: a refresh wake, for the handover */
       }
     }
   if (echo)
@@ -628,15 +881,17 @@ static s32 h_sceKernelWaitEqueue(void *eq, u8 *ev, s32 num, s32 *out, u32 *timo)
 static s32 h_sceKernelAddHRTimerEvent(void *eq, s32 id, const s64 *ts, void *udata) {
   s64 t2[2];
   int honoured = 0;
-  if (eq && eq == g_vr.vbl_eq && ts && id == FRAME_TIMER_IDENT && at_120() && g_frame_timer) {
-    u64 give = JIT_FLOOR, flip = gen1_last_flip(), now = now_us();
+  u64 flip = 0, now = 0;
+  if (eq && eq == g_vr.vbl_eq && ts && id == FRAME_TIMER_IDENT && g_frame_timer &&
+      at_120_live(&flip, &now)) {
+    u64 give = JIT_FLOOR;
     honoured = !g_timer_pending;
     g_timer_pending = 1;
-    if (flip && now > flip && now - flip < 50000 && g_fires_since_submit == 1) {
-      u32 est = 0;
-      for (int i = 0; i < JIT_RING; i++)
-        if (g_gpu_ring[i] > est)
-          est = g_gpu_ring[i];
+    if (g_fires_since_submit == 1) { /* the flip under FLIP_LIVE_US old */
+      u32 est = 0, have = g_gpu_i;
+      for (u32 j = 0; j < JIT_EST_N && j < have; j++)
+        if (g_gpu_ring[(have - 1 - j) % JIT_RING] > est)
+          est = g_gpu_ring[(have - 1 - j) % JIT_RING];
       if (est < 2000)
         est = 2000;
       if (est > 8000)
@@ -668,6 +923,9 @@ static s32 h_sceKernelAddHRTimerEvent(void *eq, s32 id, const s64 *ts, void *uda
       give = target - now - est - JIT_MARGIN;
       if (give < JIT_FLOOR)
         give = JIT_FLOOR;
+      if (honoured && (g_test & TEST_FRAMES))
+        g_jit_x = (u32)(now - flip), g_jit_est = est, g_jit_give = (u32)give,
+        g_jit_k = (u32)((target - flip) / PERIOD_120), g_jit_flip = flip;
     }
     t2[0] = 0, t2[1] = (s64)give * 1000;
     static u32 n;
@@ -685,6 +943,64 @@ static s32 h_sceKernelDeleteHRTimerEvent(void *eq, s32 id) {
   if (eq && eq == g_vr.vbl_eq && id == FRAME_TIMER_IDENT)
     g_timer_pending = 0;
   return CALL_ORIG(s32(*)(void *, s32), sceKernelDeleteHRTimerEvent, eq, id);
+}
+
+/* The game's direct memory: a block refused in its own range for want of memory is asked for
+ * again in the extra segment below the reserve (vr2.c), which nothing else allocates: to the
+ * game, a block like any other (after Ghost VR's hook of the same name). Only once the reserve
+ * is there, i.e. once PS VR2 has started. */
+static volatile u64 g_dmem_taken; /* what the game holds (its own allocations, minus releases) */
+static s32 h_sceKernelAllocateDirectMemory(s64 start, s64 end, u64 len, u64 align, s32 type,
+                                           s64 *phys) {
+  s32 rc = CALL_ORIG(s32(*)(s64, s64, u64, u64, s32, s64 *), sceKernelAllocateDirectMemory, start,
+                     end, len, align, type, phys);
+  int from_segment = 0;
+  s64 hi = rc == (s32)0x80020023 ? __atomic_load_n(&g_reserve.spare_hi, __ATOMIC_ACQUIRE) : 0;
+  if (hi > g_reserve.spare_lo) { /* spare_lo read after the gate (the acquire) */
+    s32 rc2 = CALL_ORIG(s32(*)(s64, s64, u64, u64, s32, s64 *), sceKernelAllocateDirectMemory,
+                        g_reserve.spare_lo, hi, len, align, type, phys);
+    from_segment = 1;
+    if (rc2 == 0)
+      rc = 0;
+    else
+      from_segment = -1;
+  }
+  if (rc == 0)
+    __atomic_fetch_add(&g_dmem_taken, len, __ATOMIC_RELAXED);
+  /* the game's allocations: the first ones and every one of 16 MB and more, with what it holds,
+   * to read which blocks come when and which are refused (an earlier port found a block served
+   * from the segment starving a later GPU block there) */
+  static u32 n;
+  u32 k = __atomic_fetch_add(&n, 1, __ATOMIC_RELAXED);
+  if (k < 24 || len >= (16u << 20) || rc != 0 || from_segment)
+    LOG("dmem: the game's %lu KB (type %d, 0x%lx-0x%lx, align 0x%lx) -> 0x%x at 0x%lx%s; it holds "
+        "%lu MB",
+        len >> 10, type, start, end, align, rc, rc == 0 && phys ? *phys : 0,
+        from_segment > 0 ? " (from the extra segment, refused in its range)"
+                         : from_segment < 0 ? " (refused in its range and in the extra segment)" : "",
+        g_dmem_taken >> 20);
+  return rc;
+}
+static s32 h_sceKernelReleaseDirectMemory(s64 start, u64 len) {
+  s32 rc = CALL_ORIG(s32(*)(s64, u64), sceKernelReleaseDirectMemory, start, len);
+  if (rc == 0)
+    __atomic_fetch_sub(&g_dmem_taken, len, __ATOMIC_RELAXED);
+  static u32 n;
+  if (__atomic_fetch_add(&n, 1, __ATOMIC_RELAXED) < 12 || len >= (16u << 20))
+    LOG("dmem: the game releases %lu KB at 0x%lx -> 0x%x; it holds %lu MB", len >> 10, start, rc,
+        g_dmem_taken >> 20);
+  return rc;
+}
+/* observed only (passed through): does the game grow a pool this way? (Ghost VR hooks it for
+ * Tetris Effect's; the payload says if the eboot doesn't import it) */
+static s32 h_sceKernelMemoryPoolExpand(s64 start, s64 end, u64 len, u64 align, s64 *phys) {
+  s32 rc = CALL_ORIG(s32(*)(s64, s64, u64, u64, s64 *), sceKernelMemoryPoolExpand, start, end, len,
+                     align, phys);
+  static u32 n;
+  if (__atomic_fetch_add(&n, 1, __ATOMIC_RELAXED) < 24 || rc != 0)
+    LOG("dmem: the game's pool expand %lu KB (0x%lx-0x%lx, align 0x%lx) -> 0x%x at 0x%lx", len >> 10,
+        start, end, align, rc, rc == 0 && phys ? *phys : 0);
+  return rc;
 }
 
 /* the game's draw thread submits a frame's GPU work: its first command buffer after a handover
@@ -728,19 +1044,78 @@ static s32 h_sceVideoOutGetFlipStatus(s32 vo, u64 *st) {
  * fused orientation (+0x0c, tilt-corrected) becomes the tracked controller's orientation. */
 /* The game's rumble, seen by pads.c (the right trigger shakes with it) on its way to the
  * DualSense. */
+#ifndef RELEASE
+static volatile u32 g_pad_vibrations; /* the game's calls, for the mark's buzz (pad_mark) */
+#endif
 static s32 h_scePadSetVibration(s32 handle, const u8 *param) {
   pads_vibration(handle, param);
+#ifndef RELEASE
+  g_pad_vibrations++; /* the mark's buzz (pad_mark) leaves the game's rumble alone */
+  if ((g_test & TEST_MARK) && param) { /* the hunt: the game's rumble, and from where */
+    static u8 last[2];
+    static u32 lines;
+    if ((param[0] != last[0] || param[1] != last[1]) && lines++ < 3000) {
+      u64 now = now_us();
+      LOG("pad: rumble %u %u by 0x%lx at %lu.%03lu s", param[0], param[1],
+          (u64)__builtin_return_address(0) - astro_hdr.game_base, now / 1000000, now / 1000 % 1000);
+    }
+    last[0] = param[0], last[1] = param[1];
+  }
+#endif
   return CALL_ORIG(s32(*)(s32, const u8 *), scePadSetVibration, handle, param);
 }
+
+#ifndef RELEASE
+/* test.txt `mark`: L3 and R3 pressed together (both sticks in, rising) puts "mark #n at <s>" in
+ * the log, for the player to note the moment something happened; the controller buzzes shortly
+ * to say so. The game's own rumble stands: one sent in the meantime is left as it is
+ * (g_pad_vibrations counts the game's calls, above), else the levels the game last sent are
+ * put back when the buzz ends. */
+volatile u32 g_mark_n;
+static void pad_mark(s32 handle, const u8 *data, s32 n) {
+  static u32 was, marks, vibrations;
+  static u64 buzz_until;
+  u64 now = now_us();
+  if (buzz_until && now >= buzz_until) {
+    u8 back[2];
+    pads_rumble(back);
+    if (orig_scePadSetVibration && g_pad_vibrations == vibrations)
+      CALL_ORIG(s32(*)(s32, const u8 *), scePadSetVibration, handle, back);
+    buzz_until = 0;
+  }
+  if (!data || n <= 0)
+    return;
+  u32 b = *(const u32 *)(data + (u64)(n - 1) * 0x78), both = (b & 0x6) == 0x6; /* L3 0x2, R3 0x4 */
+  if (both && !was) {
+    u8 on[2] = {0, 200}; /* large, small motor */
+    LOG("mark #%u at %lu.%03lu s (L3+R3)", ++marks, now / 1000000, now / 1000 % 1000);
+    g_mark_n = marks;
+    if (orig_scePadSetVibration) {
+      CALL_ORIG(s32(*)(s32, const u8 *), scePadSetVibration, handle, on);
+      vibrations = g_pad_vibrations;
+      buzz_until = now + 200000;
+    }
+  }
+  was = both;
+}
+#endif
 
 /* The DualSense's triggers work the touchpad (triggerpad.txt) and get their effects (pads.c). */
 static s32 h_scePadRead(s32 handle, u8 *data, s32 num) {
   static s32 player = -1; /* the first controller the game reads is the one it tracks */
   s32 n = CALL_ORIG(s32(*)(s32, u8 *, s32), scePadRead, handle, data, num);
+#ifndef RELEASE
+  if (handle == player || (player < 0 && n <= 0)) /* the player's, or none answering yet */
+    n = pads_test_read(handle, data, num, n);     /* test.txt: recorded, or the script's */
+#endif
   if (player < 0 && n > 0)
     player = handle;
   if (handle == player)
     n = pads_read(handle, data, num, n);
+#ifndef RELEASE
+  if (handle == player && (g_test & TEST_MARK))
+    pad_mark(handle, data, n);
+#endif
   for (s32 i = 0; data && handle == player && i < n; i++)
     vr_pad_read(data + (u64)i * 0x78);
   return n;
@@ -951,6 +1326,8 @@ static s32 h_sceVrTrackerGetResult(const struct vrt_get_result_param *param, str
   struct tracked dev;
   u64 now = now_us();
   vr_get_pose(is_hmd, param->prediction_time, &dev);
+  if (is_hmd)
+    head_motion(dev.ang_vel);
   r->connected = 1;
   r->timestamp = param->prediction_time ? param->prediction_time : now;
   r->device_timestamp = now;
@@ -1330,14 +1707,24 @@ void hooks_video_queues(void) {
       (unsigned long)(mi[1] >> 10), rc);
 }
 
+/* At each AvPlayer start until it has worked: one session (rec7, 11-06) didn't find AvPlayer at
+ * the first video, gave up for good, and every tutorial video stayed blank (0 frames decoded). */
 static void video_queues_lend(void) {
-  static volatile u32 done;
-  if (!g_vq[0].handle || !once(&done))
+  static volatile u32 done, tries;
+  if (!g_vq[0].handle || __atomic_load_n(&done, __ATOMIC_ACQUIRE))
     return;
-  int m = vr2_find_module("libSceAvPlayer.sprx");
-  int a = vr2_override(m, "eD+X2SmxUt4", (void *)vq_alloc);     /* AllocateComputeQueue */
-  int r = vr2_override(m, "UvtA3FAiF4Y", (void *)vq_release);   /* ReleaseComputeQueue */
-  LOG("video: AvPlayer (%d) gets the decoder queues (%d %d)", m, a, r);
+  u32 t = __atomic_add_fetch(&tries, 1, __ATOMIC_RELAXED);
+  int m = vr2_find_module("libSceAvPlayer.sprx"); /* past its scan, by the injector's list */
+  if (m < 0) {
+    if (t <= 8)
+      LOG("video: AvPlayer not found (try %u): this video plays without the queues", t);
+    return;
+  }
+  int a = vr2_override(m, "eD+X2SmxUt4", (void *)vq_alloc);   /* AllocateComputeQueue */
+  int r = vr2_override(m, "UvtA3FAiF4Y", (void *)vq_release); /* ReleaseComputeQueue */
+  if (a == 0 && r == 0)
+    __atomic_store_n(&done, 1, __ATOMIC_RELEASE);
+  LOG("video: AvPlayer (%d) gets the decoder queues (%d %d), try %u", m, a, r, t);
 }
 
 /* ---------------------------------------------------------------- libSceAvPlayer (logged)

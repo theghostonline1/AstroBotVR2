@@ -78,21 +78,31 @@ static int setup(void) {
     LOG("mirror: unexpected main port size, no TV mirror");
     return -1;
   }
-  g_m.mem = vr2_dalloc(0x10000, 0x10000);
+  /* the mirror's memory from the reserve (vr2.c). Its buffers are the main port's (VideoOut scans
+   * them out): refused there, they are made again in the game's range and registered again */
+  g_m.mem = vr2_dalloc_pref(0x10000, 0x10000, "the TV mirror's shader and commands");
   if (!g_m.mem)
     return -1;
   memcpy(g_m.mem, k_mirror_gcn, sizeof k_mirror_gcn);
-  void *addrs[NBUF];
-  for (int i = 0; i < NBUF; i++) {
-    /* rows rounded to 8 (the dispatch covers whole 8x8 groups) */
-    g_m.buf[i] = vr2_dalloc((size_t)g_m.pitch * ((g_m.h + 7) & ~7u) * 4, 0x10000);
-    if (!g_m.buf[i])
-      return -1;
-    addrs[i] = g_m.buf[i];
+  size_t sz = (size_t)g_m.pitch * ((g_m.h + 7) & ~7u) * 4; /* rows rounded to 8: whole 8x8 groups */
+  /* pass 0 from the reserve; refused by VideoOut, pass 1 from the game's range (the first
+   * pass's pieces stay in the reserve: nothing is taken from it after the mirror) */
+  for (int pass = 0; pass < 2; pass++) {
+    void *addrs[NBUF];
+    for (int i = 0; i < NBUF; i++) {
+      g_m.buf[i] = pass == 0 ? vr2_dalloc_pref(sz, 0x10000, "a TV mirror buffer")
+                             : vr2_dalloc(sz, 0x10000);
+      if (!g_m.buf[i])
+        return -1;
+      addrs[i] = g_m.buf[i];
+    }
+    int rc = hooks_register_buffers(g_m.port, FIRST_INDEX, addrs, NBUF, g_m.attr);
+    LOG("mirror: %d buffers on the main port (pitch %u) -> 0x%x%s", NBUF, g_m.pitch, rc,
+        pass ? " (in the game's range)" : "");
+    if (rc >= 0)
+      return 0;
   }
-  int rc = hooks_register_buffers(g_m.port, FIRST_INDEX, addrs, NBUF, g_m.attr);
-  LOG("mirror: %d buffers on the main port (pitch %u) -> 0x%x", NBUF, g_m.pitch, rc);
-  return rc < 0 ? -1 : 0;
+  return -1;
 }
 
 /* ---------------------------------------------------------------- the loop */

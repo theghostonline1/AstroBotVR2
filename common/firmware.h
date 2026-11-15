@@ -321,6 +321,10 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
         {"libSceVrTracker2",1411164,"d7449f77a777bc03f55381615b1a89f32c9fc2e00499b4ac303c0919157e88d4"},
         {"libSceVideoOut",244964,"521f8b5d286be18cc20a64e000d77465b195c050e6936136c6518dc95fbd999a"},
       },
+      /* Vince559's dump (Ghost VR 0.9.6): VrHand's "12.0.0.0 build 376" with 13.60's size, the same
+       * 427 imports and 13 exports as 13.60's; its shaders come from the console's own models. Not
+       * tested on a console yet. */
+      .hand = {"libSceVrHand",1169572,"e286e08d10e6cbf65a7bc645ea59afbe07a4032616b954fb5dba9f32aa29c51e"},
       .hmd_sdk_plt = 0x67420, .hmd_shader_va = 0x9cf00,
       .hmd_sdk_orig = {0xff,0x25,0x92,0xce,0x02,0},
       .shader_src_dwords = 3526, .shader_out_dwords = 3878,
@@ -442,6 +446,10 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
         {"libSceVrTracker2",1411164,"68c93be463b75069c4b8ee3c64dec11df067520af6d0544246ce2c9bdfa09b77"},
         {"libSceVideoOut",244964,"3e5539c91df22b2290eff8e31a60b3d9dbaf2a7a65381cd45db2cfb2e8735860"},
       },
+      /* fwadfthy's dump (Ghost VR 0.9.6): 13.60's build with its strings moved (1697 bytes differ,
+       * all in rip-relative string addresses); the same imports and exports. Not tested on a console
+       * yet. */
+      .hand = {"libSceVrHand",1169572,"eeb0f5d7a3f7978db239b0e44241c88c0d4fbb8430e25d412a2a836b01fc7cb4"},
       .hmd_sdk_plt = 0x67a30, .hmd_shader_va = 0x9cf00,
       .hmd_sdk_orig = {0xff,0x25,0x82,0xc8,0x02,0},
       .shader_src_dwords = 3501, .shader_out_dwords = 3853,

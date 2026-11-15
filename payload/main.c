@@ -33,6 +33,7 @@
 #include <errno.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pthread.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -406,8 +407,30 @@ static double clampd(double v, double lo, double hi);
 #define PADS_TRIGGER_PAD 16u
 /* hands.txt: `0` turns hand tracking off (hand.c reads this bit too) */
 #define PADS_NO_HANDS 32u
+/* The headset's motor (the agent's head.c): headbuzz.txt `0`/`off` leaves it alone; a number
+ * 1..25 is a test: three pulses up to that level each time the headset is put on, and the
+ * head's fields logged. */
+#define PADS_NO_BUZZ 64u
+#define PADS_BUZZ_TEST_SHIFT 24     /* bits 24..30 (0..25 used) */
+#define OPT_NOTIFY_SIZE 0x80000000u /* in the same header word: not a controller option */
 
-/* a file saying off: 0 (0.0, 00 ...) or "off", after a UTF-8 byte order mark if any */
+/* a line past a UTF-8 byte order mark, if any, and blanks */
+static char *line_start(char *s) {
+  if ((unsigned char)s[0] == 0xef && (unsigned char)s[1] == 0xbb && (unsigned char)s[2] == 0xbf)
+    s += 3;
+  while (*s == ' ' || *s == '\t')
+    s++;
+  return s;
+}
+/* a line saying off, from its start (line_start): 0 (0.0, 00 ...) or "off" */
+static int line_says_off(char *s) {
+  char *e;
+  if (!strncasecmp(s, "off", 3))
+    return 1;
+  double v = strtod(s, &e);
+  return e != s && v == 0;
+}
+/* a file saying off */
 static int says_off(const char *name) {
   char path[96], line[32] = {0};
   snprintf(path, sizeof path, OUT_DIR "/%s", name);
@@ -417,16 +440,7 @@ static int says_off(const char *name) {
   if (!fgets(line, sizeof line, f))
     line[0] = 0;
   fclose(f);
-  char *s = line;
-  if ((unsigned char)s[0] == 0xef && (unsigned char)s[1] == 0xbb && (unsigned char)s[2] == 0xbf)
-    s += 3;
-  while (*s == ' ' || *s == '\t')
-    s++;
-  if (!strncasecmp(s, "off", 3))
-    return 1;
-  char *e;
-  double v = strtod(s, &e);
-  return e != s && v == 0;
+  return line_says_off(line_start(line));
 }
 
 static uint32_t pad_options(void) {
@@ -439,9 +453,20 @@ static uint32_t pad_options(void) {
     pads |= PADS_NO_HANDS;
     say("agent: hand tracking off (hands.txt)");
   }
-  say("agent: adaptive triggers %s, the DualSense's triggers %s",
+  if (says_off("headbuzz.txt"))
+    pads |= PADS_NO_BUZZ;
+  double buzz = clampd(read_setting("headbuzz.txt"), 0, 25);
+  pads |= (uint32_t)(buzz + 0.5) << PADS_BUZZ_TEST_SHIFT;
+  say("agent: adaptive triggers %s, the DualSense's triggers %s, the headset's motor %s",
       pads & PADS_NO_TRIGGERS ? "off" : "on",
-      pads & PADS_TRIGGER_PAD ? "on the touchpad" : "as they are");
+      pads & PADS_TRIGGER_PAD ? "on the touchpad" : "as they are",
+      pads & PADS_NO_BUZZ ? "off" : buzz >= 1 ? "with a test buzz (headbuzz.txt)" : "on");
+  /* notifysize.txt saying 1: a notification at each change of the game's scene size (hooks.c
+   * game_res_watch), to judge in the headset whether a change shows. Off without the file. */
+  if (read_setting("notifysize.txt") > 0) {
+    pads |= OPT_NOTIFY_SIZE;
+    say("agent: a notification at each change of the scene size (notifysize.txt)");
+  }
   return pads;
 }
 
@@ -505,6 +530,209 @@ static void pictures_settings(uint64_t game_base, uint64_t lo) {
         1 << g_aniso_ratio);
 }
 
+/* The gadget in hand (agent pads.c): a jump to the agent's gadget_entry over the first 16 bytes of
+ * the game's function that remakes the controller's gadget (0x5a3770, reached with the controller
+ * object in rsi and the new type in it), so the agent sets the triggers' effects by the gadget in
+ * hand (pads.c gadget_effects); without it the triggers keep fixed effects (the catapult's on the
+ * left, the water cannon's on the right). */
+#define GADGET_AT 0x5a3770
+static uint64_t g_gadget_entry, g_gadget_back, g_gadget_hooked_at;
+static void gadget_settings(uint64_t game_base, uint64_t lo) {
+  g_gadget_entry = g_gadget_back = g_gadget_hooked_at = 0; /* none from a game before this one */
+  uint64_t entry_va = agent_sym("gadget_entry"), back_va = agent_sym("g_gadget_back");
+  if (!entry_va || !back_va || !game_base)
+    return;
+  g_gadget_back = game_base + GADGET_AT + 16;
+  memcpy(g_mirror + back_va - lo, &g_gadget_back, 8);
+  g_gadget_entry = g_base + entry_va - lo;
+  uint64_t hooked_va = agent_sym("g_gadget_hooked");
+  g_gadget_hooked_at = hooked_va ? g_base + hooked_va - lo : 0;
+}
+static void patch_gadget(pid_t pid) {
+  uint64_t base = eboot_mapbase(pid), cur[2] = {0, 0};
+  if (!g_gadget_entry || !g_gadget_hooked_at || !base || base + GADGET_AT + 16 != g_gadget_back) {
+    say("gadget: no hook (the agent lacks it or the game moved): the gadget in hand unknown");
+    return;
+  }
+  static const uint64_t was[2] = {0x89485053e5894855ull, 0x00000180bb8b48f3ull};
+  if (kernel_proc_copyout(pid, base + GADGET_AT, cur, 16) != 0 || cur[0] != was[0] ||
+      cur[1] != was[1]) {
+    say("gadget: 0x%x holds 0x%lx 0x%lx, not the stock build's: the gadget in hand unknown",
+        GADGET_AT, (unsigned long)cur[0], (unsigned long)cur[1]);
+    return;
+  }
+  /* the agent told first, then the jump put in: the game can't reach gadget_entry before the
+   * agent knows; if the jump fails the flag goes back (left set, the triggers are free: the type
+   * never set reads as no gadget) */
+  uint32_t one = 1, zero = 0;
+  if (kernel_proc_copyin(pid, &one, g_gadget_hooked_at, 4) != 0) {
+    say("gadget: telling the agent failed: the gadget in hand unknown");
+    return;
+  }
+  uint8_t now[16] = {0xff, 0x25, 0, 0, 0, 0}; /* jmp [rip+0]; the address; int3 int3 */
+  memcpy(now + 6, &g_gadget_entry, 8);
+  now[14] = now[15] = 0xcc;
+  if (kernel_proc_copyin(pid, now, base + GADGET_AT, 16) != 0) {
+    kernel_proc_copyin(pid, &zero, g_gadget_hooked_at, 4);
+    say("gadget: writing the game failed: the gadget in hand unknown");
+    return;
+  }
+  say("gadget: the game's gadget changes go through the agent (0x%lx)", (unsigned long)g_gadget_entry);
+}
+
+/* The player's head (agent head.c): jumps to the agent over the first bytes of two of the
+ * game's VrPlayer methods, its update (0x9e90e0, `this` in rdi) and its damage handler
+ * (0x9ee310, `this` in rdi, the event in rsi), and at the game's places where a headbutt, an
+ * effect on the visor or a level's rumble shows, so the agent knows the live object and what
+ * happens to it. Each site's 16 bytes are checked against the stock build's first. */
+static struct head_site {
+  const char *what;
+  uint64_t at, back_off; /* where the jump goes, and where the agent's entry goes back */
+  uint64_t was[2];       /* the stock bytes there */
+  int len;               /* bytes replaced: 16 at a function's start, 14 inside one */
+  const char *entry_sym, *back_sym;
+  uint64_t entry, back;
+} g_head_sites[] = {
+    {"update", 0x9e90e0, 20, {0x56415741e5894855ull, 0xec81485354415541ull}, 16,
+     "head_update_entry", "g_head_update_back", 0, 0},
+    {"damage handler", 0x9ee310, 18, {0x56415741e5894855ull, 0x0100ec8148535441ull}, 16,
+     "head_damage_entry", "g_head_damage_back", 0, 0},
+#ifndef RELEASE
+    /* the hunt (test.txt `mark`): the game's rumble request, its first 16 bytes redone by the
+     * agent's entry, which logs the levels and the callers (push rbp; mov rbp,rsp; push rbx; sub
+     * rsp,0x18; mov rbx,[rip+...]) */
+    {"rumble request", 0xba46e0, 16, {0xec834853e5894855ull, 0x00ab47601d8b4818ull}, 14,
+     "head_vib_entry", "g_head_vib_back", 0, 0},
+#endif
+    /* a breakable's VR-head contact handler (0x35da10), after its VrHeroAttackable check: the
+     * visor on a sign or a breakable wall; 18 bytes redone by the agent's entry (movw
+     * $0,-0x90(%rbp); xorl %eax,%eax; leaq 0x3210(%rbx),%rcx) */
+    {"visor on a breakable", 0x35da54, 18, {0x00ffffff7085c766ull, 0x32108b8d48c03100ull}, 14,
+     "head_break_entry", "g_head_break_back", 0, 0},
+    /* the breakable's general attack handler's break path (0x35bf1c): a sign hit by the visor
+     * comes this way (the attack's type 16); 20 bytes redone (xorl %eax,%eax; xchgw
+     * %ax,0x3210(%rbx); leaq 0x3210(%rbx),%rax; movl 4(%r14),%ecx) */
+    {"visor's attack on a breakable", 0x35bf1c, 20, {0x003210838766c031ull, 0x00003210838d4800ull}, 14,
+     "head_break2_entry", "g_head_break2_back", 0, 0},
+    /* the level's rumble action (0x941400): a sign or a crane hit by the visor fires it from a
+     * Sensor aimed at the VR player; its first 15 bytes redone by the agent's entry (push rbp;
+     * mov rbp,rsp; push r15, r14, r12, rbx; mov r12,[rdi+8]) */
+    {"rumble action", 0x941400, 15, {0x56415741e5894855ull, 0xe808678b4c535441ull}, 14,
+     "head_act_entry", "g_head_act_back", 0, 0},
+    /* other things the head hits, at their VR-head contact handlers once the hit counts (agent
+     * head.c: the cannonball's launch, the balloon's entry, the trigger set off, the inflatable
+     * enemy's attack, the soccer enemy past its speed test, the TV's reaction starting) */
+    {"cannonball header", 0x2064b3, 15, {0x9d8d480824748d4dull, 0x4cdf8948ffffff38ull}, 14,
+     "head_ball_entry", "g_head_ball_back", 0, 0},
+    {"balloon", 0x283150, 15, {0x2ef8c5404610fac5ull, 0xe9057600e8d3bf05ull}, 14,
+     "head_balloon_entry", "g_head_balloon_back", 0, 0},
+    {"head-tripped trigger", 0x58ddbb, 15, {0x000032508311f8c5ull, 0x4800002f70c38148ull}, 14,
+     "head_trig_entry", "g_head_trig_back", 0, 0},
+    {"inflatable enemy", 0x6696c9, 15, {0x00000000a045c748ull, 0xc600000000a845c7ull}, 14,
+     "head_inflate_entry", "g_head_inflate_back", 0, 0},
+    {"soccer enemy header", 0x84c5f5, 16, {0x4800002af8878b49ull, 0x000001ab840fc085ull}, 14,
+     "head_soccer_entry", "g_head_soccer_back", 0, 0},
+    {"TV touch", 0x7682c6, 15, {0xbe00001e30c68149ull, 0xe8f7894c00000002ull}, 14,
+     "head_tv_entry", "g_head_tv_back", 0, 0},
+    /* the visor's attack (the VR player's 0x9eb670 sends an attack of type 16, VrHeadbutt, to
+     * what the visor hits, at 0x9ec17a): 16 bytes before the call redone (vmovups (%rax),%xmm0;
+     * vmovups %xmm0,-0xa0(%rbp); movq (%r13),%rax); r13 the object hit */
+    {"visor attack", 0x9ec16a, 16, {0x8511f8c50010f8c5ull, 0x00458b49ffffff60ull}, 14,
+     "head_visor_entry", "g_head_visor_back", 0, 0},
+    /* a beach ball pushed by the head (its contact handler 0x721bf0), past its state check; 16
+     * bytes redone */
+    {"beach ball", 0x721c23, 16, {0xa87d8d4808478b48ull, 0x70408b48c8758d48ull}, 14,
+     "head_beachball_entry", "g_head_beachball_back", 0, 0},
+    /* the gadgets' moments (agent pads.c, the triggers): a star thrown, the slingshot let go
+     * (two places), a bazooka missile fired, the hook rope's set-state */
+    {"throwing star", 0x5de248, 14, {0x4900001750868d49ull, 0xbb80000016a0c681ull}, 14,
+     "trig_star_entry", "g_trig_star_back", 0, 0},
+    {"slingshot release", 0x4375bf, 19, {0x01000000cc87c641ull, 0x00000000d487c741ull}, 14,
+     "trig_sling1_entry", "g_trig_sling1_back", 0, 0},
+    {"slingshot lock-release", 0x43718b, 19, {0x01000000cc87c641ull, 0x00000000d487c741ull}, 14,
+     "trig_sling2_entry", "g_trig_sling2_back", 0, 0},
+    {"bazooka missile", 0x42e803, 14, {0x4c436348384b8b48ull, 0xff48304b2b48d231ull}, 14,
+     "trig_missile_entry", "g_trig_missile_back", 0, 0},
+    {"hook rope state", 0x67d2a0, 16, {0x56415741e5894855ull, 0xf78941fe89495053ull}, 16,
+     "trig_rope_entry", "g_trig_rope_back", 0, 0},
+    /* the game's general effect call: the visor's splats are played through it by name */
+    {"effects", 0x719fe0, 14, {0x56415741e5894855ull, 0x8949cf8941535441ull}, 14,
+     "head_fx_entry", "g_head_fx_back", 0, 0},
+    /* the head's own visor effects (rain, water, electricity): the first 17 bytes are redone by
+     * the agent, the lea among them with the address the injector gives (g_head_rq_vt) */
+    {"visor effects", 0x9b4480, 17, {0x56415741e5894855ull, 0xc5357f058d485053ull}, 14,
+     "head_hfx_entry", "g_head_hfx_back", 0, 0},
+};
+#define HEAD_SITES (int)(sizeof g_head_sites / sizeof g_head_sites[0])
+static void head_settings(uint64_t game_base, uint64_t lo) {
+  for (int i = 0; i < HEAD_SITES; i++) {
+    struct head_site *h = &g_head_sites[i];
+    uint64_t entry_va = agent_sym(h->entry_sym), back_va = agent_sym(h->back_sym);
+    if (!entry_va || !back_va || !game_base)
+      continue;
+    h->back = game_base + h->at + h->back_off;
+    memcpy(g_mirror + back_va - lo, &h->back, 8);
+    h->entry = g_base + entry_va - lo;
+  }
+  /* the balloon's speed threshold and the soccer enemy's way out, absolute for the agent's entries */
+  static const struct {
+    const char *sym;
+    uint64_t at;
+  } abs_addrs[] = {{"g_head_balloon_thr", 0x111051c}, {"g_head_soccer_skip", 0x84c7b0}};
+  for (size_t i = 0; i < sizeof abs_addrs / sizeof abs_addrs[0]; i++) {
+    uint64_t va = agent_sym(abs_addrs[i].sym), v = game_base + abs_addrs[i].at;
+    if (va && game_base)
+      memcpy(g_mirror + va - lo, &v, 8);
+  }
+  uint64_t vt_va = agent_sym("g_head_rq_vt");
+  if (vt_va && game_base) {
+    uint64_t vt = game_base + 0x1607a10;
+    memcpy(g_mirror + vt_va - lo, &vt, 8);
+  }
+}
+#ifndef RELEASE
+static void hunt_settings(uint64_t game_base, uint64_t lo) {
+  uint64_t va = agent_sym("g_head_vib_guard"); /* the rumble request's rip-relative load, absolute */
+  if (va && game_base) {
+    uint64_t guard = game_base + 0x1658e50;
+    memcpy(g_mirror + va - lo, &guard, 8);
+  }
+}
+#endif
+static struct a_header *mirror_header(void);
+static void patch_head(pid_t pid) {
+  uint64_t base = eboot_mapbase(pid);
+  /* the gadgets' moments only serve the triggers on the touchpad: with them off, stock code */
+  struct a_header *mh = mirror_header();
+  uint32_t pads = mh ? mh->pads : PADS_NO_TRIGGERS;
+  int trig = !(pads & PADS_NO_TRIGGERS) && (pads & PADS_TRIGGER_PAD);
+  for (int i = 0; i < HEAD_SITES; i++) {
+    struct head_site *h = &g_head_sites[i];
+    uint64_t cur[2] = {0, 0};
+    if (!trig && !strncmp(h->entry_sym, "trig_", 5))
+      continue;
+    if (!h->entry || !base || base + h->at + h->back_off != h->back) {
+      say("head: no hook on the %s (the agent lacks it or the game moved)", h->what);
+      continue;
+    }
+    if (kernel_proc_copyout(pid, base + h->at, cur, 16) != 0 || cur[0] != h->was[0] ||
+        cur[1] != h->was[1]) {
+      say("head: 0x%lx holds 0x%lx 0x%lx, not the stock build's: the %s not hooked",
+          (unsigned long)h->at, (unsigned long)cur[0], (unsigned long)cur[1], h->what);
+      continue;
+    }
+    uint8_t now[16] = {0xff, 0x25, 0, 0, 0, 0}; /* jmp [rip+0]; the address; int3 int3 */
+    memcpy(now + 6, &h->entry, 8);
+    now[14] = now[15] = 0xcc;
+    if (kernel_proc_copyin(pid, now, base + h->at, (size_t)h->len) != 0) {
+      say("head: writing the game failed: the %s not hooked", h->what);
+      continue;
+    }
+    say("head: the game's %s goes through the agent (0x%lx)", h->what,
+        (unsigned long)h->entry);
+  }
+}
+
 /* aniso.txt: a jump to the agent's aniso_entry over the start of the game's setSamplers (agent
  * aniso.c), at the entry point; the bytes are checked against the stock build's first */
 static void patch_aniso(pid_t pid) {
@@ -550,6 +778,71 @@ static void frame_timer_settings(uint64_t lo) {
     say("frame rate: the game's own 3 ms frame timer kept (frametimer.txt)");
   }
 }
+
+#ifndef RELEASE
+/* test.txt (tools/testrun.sh): a run without a player. Its words: `record` (the controller to
+ * the log, as `pad:` lines), `replay` (the controller from pad.txt: the same lines without the
+ * prefix), `worn` (the headset counted as on a head); head.txt the head's pose the same way
+ * (`head:` lines). The agent's pads.c, vr.c and vr2.c. */
+static void test_settings(uint64_t lo) {
+  uint64_t va = agent_sym("g_test"), sva = agent_sym("g_pad_script"),
+           nva = agent_sym("g_pad_script_n");
+  char line[64] = "";
+  FILE *f = fopen(OUT_DIR "/test.txt", "r");
+  if (!va || !f) {
+    if (f)
+      fclose(f);
+    return;
+  }
+  if (!fgets(line, sizeof line, f))
+    line[0] = 0;
+  fclose(f);
+  uint32_t test = (strstr(line, "record") ? 1u : 0) | (strstr(line, "replay") ? 2u : 0) |
+                  (strstr(line, "worn") ? 4u : 0) | (strstr(line, "frames") ? 8u : 0) |
+                  (strstr(line, "mark") ? 16u : 0);
+  uint32_t n = 0;
+  if ((test & 2u) && sva && nva && (f = fopen(OUT_DIR "/pad.txt", "r"))) {
+    struct {
+      uint32_t t, b;
+      uint8_t v[8];
+    } *s = (void *)(g_mirror + sva - lo); /* the agent's struct pad_step */
+    unsigned t, b, v[6];
+    while (n < 16384 &&
+           fscanf(f, "%u %x %x %x %x %x %x %x", &t, &b, v, v + 1, v + 2, v + 3, v + 4, v + 5) == 8) {
+      s[n].t = t, s[n].b = b;
+      for (int i = 0; i < 6; i++)
+        s[n].v[i] = (uint8_t)v[i];
+      s[n].v[6] = s[n].v[7] = 0;
+      n++;
+    }
+    fclose(f);
+    memcpy(g_mirror + nva - lo, &n, 4);
+  }
+  uint32_t nh = 0;
+  uint64_t hva = agent_sym("g_head_script"), hnva = agent_sym("g_head_script_n");
+  if ((test & 2u) && hva && hnva && (f = fopen(OUT_DIR "/head.txt", "r"))) {
+    struct {
+      uint32_t t;
+      float v[7];
+    } *s = (void *)(g_mirror + hva - lo); /* the agent's struct head_step */
+    unsigned t;
+    float v[7];
+    while (nh < 8192 && fscanf(f, "%u %f %f %f %f %f %f %f", &t, v, v + 1, v + 2, v + 3, v + 4,
+                               v + 5, v + 6) == 8) {
+      s[nh].t = t;
+      memcpy(s[nh].v, v, sizeof v);
+      nh++;
+    }
+    fclose(f);
+    memcpy(g_mirror + hnva - lo, &nh, 4);
+  }
+  memcpy(g_mirror + va - lo, &test, 4);
+  say("test: %s%s%s%u steps of pad.txt, %u of head.txt",
+      test & 1 ? "recording the controller and the head, " : "",
+      test & 2 ? "replaying the controller and the head, " : "",
+      test & 4 ? "the headset counted as worn, " : "", n, nh);
+}
+#endif
 
 static int load_agent(pid_t pid) {
   const Elf64_Ehdr *eh = (const Elf64_Ehdr *)agent_elf;
@@ -622,7 +915,15 @@ static int load_agent(pid_t pid) {
     fclose(ipd);
   }
   pictures_settings(hdr->game_base, lo);
+  gadget_settings(hdr->game_base, lo);
+  head_settings(hdr->game_base, lo);
+#ifndef RELEASE
+  hunt_settings(hdr->game_base, lo);
+#endif
   frame_timer_settings(lo);
+#ifndef RELEASE
+  test_settings(lo);
+#endif
   hdr->pads = pad_options();
   if (hdr->gcn && g_gcn.magic == GCN_MAGIC) {
     uint32_t *dst = (uint32_t *)G2M(hdr->gcn);
@@ -784,6 +1085,15 @@ static int stub_unbound(pid_t pid, const uint64_t handles[4], uint64_t stub) {
   return patched;
 }
 
+/* A command's answer, in cmd_arg[3], before its ack; not when the agent has given up on it and
+ * asked something else (its arguments are the new call's then) */
+static void cmd_result(pid_t pid, intptr_t shared, uint32_t seq, uint64_t value) {
+  uint32_t now_seq = 0;
+  if (kernel_proc_copyout(pid, shared + offsetof(struct a_shared_head, cmd_seq), &now_seq, 4) == 0 &&
+      now_seq == seq)
+    kernel_proc_copyin(pid, &value, shared + offsetof(struct a_shared_head, cmd_arg) + 24, 8);
+}
+
 /* Point module `handle`'s import slot(s) for `nid` at `value`. */
 static int override_import(pid_t pid, uint64_t handle, const char *nid, uint64_t value) {
   intptr_t proc = kernel_get_proc(pid);
@@ -869,6 +1179,98 @@ static void repatch(pid_t pid) {
 #define CTL_PORT 9087
 static int g_ctl = -1;
 
+#ifndef RELEASE
+/* Test runs (tools/testrun.sh): the game started and closed from the control port, by the
+ * system's launcher (libSceSystemService; the parameters as PS5 payloads that start titles
+ * pass them). */
+struct lnc_app_param {
+  uint32_t size;
+  int32_t user_id;
+  uint32_t app_opt;
+  uint64_t crash_report;
+  uint64_t check_flag;
+};
+int sceLncUtilLaunchApp(const char *tid, const char *argv[], struct lnc_app_param *p);
+int sceSystemServiceLaunchApp(const char *tid, const char *argv[], struct lnc_app_param *p);
+uint32_t sceLncUtilGetAppIdOfRunningBigApp(void);
+int sceLncUtilGetAppTitleId(uint32_t app_id, char *title_id);
+int sceLncUtilKillApp(uint32_t app_id);
+int sceUserServiceInitialize(void *param);
+int sceUserServiceGetForegroundUser(int *user_id);
+
+/* On a thread of its own, the loop waiting for the game standing by until the launcher has
+ * returned: a process it is still making can't be attached to (and is found by the loop
+ * before that; the entry point is still ahead when the launcher returns). */
+static volatile int g_launching;
+static volatile time_t g_launched_at; /* the last launch from here (inject: its first image ends) */
+
+static void *launch_game(void *arg) {
+  (void)arg;
+  int user = -1;
+  sceUserServiceInitialize(NULL);
+  int ur = sceUserServiceGetForegroundUser(&user);
+  struct lnc_app_param p = {sizeof p, user, 0, 0, 0};
+  const char *argv[] = {NULL};
+  int rc = sceLncUtilLaunchApp("CUSA12392", argv, &p);
+  if (rc < 0)
+    rc = sceSystemServiceLaunchApp("CUSA12392", argv, &p);
+  say("launch: user %d (0x%x), rc 0x%x", user, (unsigned)ur, (unsigned)rc);
+  g_launching = 0;
+  return NULL;
+}
+
+static int start_launch(void) {
+  pthread_t t;
+  if (g_launching) /* one at a time: a second launcher would start the title again */
+    return 1;
+  g_launching = 1;
+  g_launched_at = time(NULL);
+  int rc = pthread_create(&t, NULL, launch_game, NULL);
+  if (rc == 0)
+    pthread_detach(t);
+  else
+    g_launching = 0;
+  return rc;
+}
+
+/* The processes (pid, parent, name) to the control port's `ps`: a stray injector shows here. */
+static void list_procs(int c) {
+  int mib[4] = {1, 14, 8, 0};
+  size_t size = 0;
+  if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0)
+    return;
+  uint8_t *buf = malloc(size);
+  if (!buf || sysctl(mib, 4, buf, &size, NULL, 0) != 0) {
+    free(buf);
+    return;
+  }
+  char line[64];
+  for (uint8_t *p = buf; p + 512 <= buf + size;) {
+    int structsize = *(int *)p;
+    if (structsize <= 0)
+      break;
+    snprintf(line, sizeof line, "%d %d %.19s\n", *(pid_t *)&p[72], *(pid_t *)&p[76],
+             (const char *)&p[447]);
+    write(c, line, strlen(line));
+    p += structsize;
+  }
+  free(buf);
+}
+
+static int kill_game(void) {
+  uint32_t id = sceLncUtilGetAppIdOfRunningBigApp();
+  char tid[16] = "";
+  int rc = -1;
+  if (id && sceLncUtilGetAppTitleId(id, tid) == 0 && strncmp(tid, "CUSA12392", 9) == 0)
+    rc = sceLncUtilKillApp(id);
+  say("kill: app 0x%x (%s), rc 0x%x", id, tid, (unsigned)rc);
+  return rc;
+}
+#else
+static const int g_launching = 0;
+static const time_t g_launched_at = 0;
+#endif
+
 static int ctl_open(void) {
   struct sockaddr_in a, lo;
   memset(&a, 0, sizeof a);
@@ -909,10 +1311,32 @@ static int ctl_quit_requested(int remote_ok) {
     return 0;
   /* the accepted socket may be non-blocking like the listener: wait for what the client says */
   struct pollfd pfd = {c, POLLIN, 0};
-  char buf[8] = {0};
+  char buf[32] = {0};
   ssize_t n = poll(&pfd, 1, 300) > 0 ? recv(c, buf, sizeof buf - 1, 0) : -1;
   int quit = n >= 4 && memcmp(buf, "quit", 4) == 0;
   int local = peer.sin_addr.s_addr == htonl(INADDR_LOOPBACK);
+#ifndef RELEASE
+  char reply[48];
+  if (n >= 6 && memcmp(buf, "launch", 6) == 0) {
+    /* a test run: the game started here, while none is served */
+    if (remote_ok) {
+      int lr = start_launch();
+      snprintf(reply, sizeof reply, "launch %s\n",
+               lr == 0 ? "started" : lr > 0 ? "already under way" : "failed");
+    } else
+      snprintf(reply, sizeof reply, "the game is running\n");
+    write(c, reply, strlen(reply));
+  } else if (n >= 4 && memcmp(buf, "kill", 4) == 0) {
+    int p = 0;
+    if (sscanf(buf + 4, "%d", &p) == 1 && p > 1) /* `kill <pid>`: a process, outright */
+      snprintf(reply, sizeof reply, "kill %d: %d\n", p, kill(p, SIGKILL));
+    else
+      snprintf(reply, sizeof reply, "kill 0x%x\n", (unsigned)kill_game());
+    write(c, reply, strlen(reply));
+  } else if (n >= 2 && memcmp(buf, "ps", 2) == 0) {
+    list_procs(c);
+  } else
+#endif
   if (quit && !local && !remote_ok) {
     /* a game is being served: a remote quit now would pull the libraries from under it */
     write(c, "the game is running\n", 20);
@@ -1522,18 +1946,26 @@ static uint64_t eboot_entry(pid_t pid) {
  * same factor (rounded to eighths), the eye textures with the largest, and the memory they take
  * with them: the render targets' pool (200 MB), the smaller one beside it (10 MB) and the
  * graphics heap both come out of (872 MB), the pools by their pixels and a tenth more, the heap
- * by what they grow and 200 MB a factor of pixels more. "off" leaves the stock sizes; without the
+ * by what they grow and 200 MB a factor of pixels more. "off" (or 0) leaves the stock sizes; without the
  * file RES_DEFAULT_WIDTH. Where each size is kept (a table of widths, one of heights, the switch
  * that makes the scene's targets, a table of pixel counts the game's own choice goes by, the eye
  * textures), the pools and the heap, and the sizing, are AstroQuest's (bigmak94, GPL-2.0-or-later:
  * src/core/known_title_builds.h, known_title.cpp), checked here in this build. Written only while
  * the game is stopped at its entry point, before it makes a render target, and only if every place
  * holds what the stock build has there. */
-#define RES_DEFAULT_WIDTH 2000
-/* The most the game's memory takes with PS VR2's beside it: with a graphics heap of 1295 MB
- * (2000) and 1375 MB (80 MB more render targets) it ran, with 1487 MB (192 MB more) it went down
- * as a level came up, and with 1661 MB (2400) at the start. */
-#define RES_MAX_WIDTH 2000
+/* 2400 by default: the game's variable resolution, set for the refresh (patch_budget), steps it
+ * down where a scene needs it (to 1600, the evenly spaced steps); on the console at 120 fps that
+ * held 119.5+ fps with no frame lost, 2400 about 40 % of the time (runs nobuzz-a/b, 11-10).
+ * 2000 matches the panels. */
+#define RES_DEFAULT_WIDTH 2400
+/* The most the game's memory took with PS VR2's buffers beside it in its own range: with a
+ * graphics heap of 1295 MB (2000) and 1375 MB (80 MB more render targets) it ran, with 1487 MB
+ * (192 MB more) it went down as a level came up, and with 1661 MB (2400) at the start. With PS
+ * VR2's buffers in the container's extra segment (agent vr2.c, the reserve) and the game's
+ * refused blocks served from the rest of it, the cap is what the GPU manages a frame: at 120 fps
+ * the busy stages already take 6.8-7.5 of the 8.34 ms at 2000, so at 2400 the game steps down
+ * there. The log's health line says what it costs. */
+#define RES_MAX_WIDTH 2400
 static const uint32_t k_res_sizes[7][2] = {{640, 360},  {1280, 720}, {1920, 1080}, {816, 870},
                                            {960, 1080}, {1200, 1280}, {1440, 1536}};
 #define RES_WIDTHS 0x12da900   /* u32 [7] */
@@ -1560,14 +1992,34 @@ struct res_change {
 
 static uint32_t res_eighths(double v) { return (uint32_t)(v / 8.0 + 0.5) * 8; }
 
+/* The four sizes' share of the largest. The game's are 57, 67, 83 and 100 % of the width, so a
+ * stage that doesn't quite fit at one size drops by 31 % of its pixels (2000 to 1664 at 2400's
+ * third step). With the budget (patch_budget) they are evenly spaced instead, 67, 78, 89 and
+ * 100 %: 1600, 1864, 2136 and 2400 at 2400, each step about 23 % of the pixels, reaching a
+ * third further down than 75-100 % for the heaviest scenes (a worn session at 2400 repeated 102
+ * of its 118 refreshes at 1800, the smallest of 1800, 2000, 2200, 2400). OUT_DIR/steps.txt
+ * saying "fine" gives those (17 % a step), "game" the game's. The game makes all four sizes'
+ * targets at once (the list {3, 4, 5, 6} at 0x12ab6f0), so their sum is what the pool holds:
+ * 2.84 times the largest's pixels evenly spaced, 3.10 fine, 2.46 the game's. Set by
+ * patch_resolution, read by patch_budget (the floor, the lines). g_res_fine: 0 the game's. */
+static const double k_res_steps[2][4] = {{2.0 / 3.0, 7.0 / 9.0, 8.0 / 9.0, 1.0},
+                                         {0.75, 10.0 / 12.0, 11.0 / 12.0, 1.0}};
+static int g_res_fine; /* 0 the game's, 1 evenly spaced, 2 fine */
+
 /* every place the sizes are kept, with the stock build's value and the one for `factor` */
 static int res_changes(double factor, uint64_t more, struct res_change *c, uint64_t *pools) {
   const uint64_t MB = 1ull << 20;
   int n = 0;
   uint32_t now[7][2];
   for (int l = 3; l <= 6; l++) {
-    now[l][0] = res_eighths(k_res_sizes[l][0] * factor);
-    now[l][1] = res_eighths(k_res_sizes[l][1] * factor);
+    if (g_res_fine) {
+      const double *k = k_res_steps[g_res_fine - 1];
+      now[l][0] = res_eighths(k_res_sizes[6][0] * factor * k[l - 3]);
+      now[l][1] = res_eighths(k_res_sizes[6][1] * factor * k[l - 3]);
+    } else {
+      now[l][0] = res_eighths(k_res_sizes[l][0] * factor);
+      now[l][1] = res_eighths(k_res_sizes[l][1] * factor);
+    }
     const uint32_t *was = k_res_sizes[l];
     c[n++] = (struct res_change){RES_WIDTHS + 4 * l, 4, was[0], now[l][0]};
     c[n++] = (struct res_change){RES_HEIGHTS + 4 * l, 4, was[1], now[l][1]};
@@ -1598,17 +2050,19 @@ static int res_changes(double factor, uint64_t more, struct res_change *c, uint6
 /* `more`: bytes the targets' pool (and the heap) take besides: larger shadow maps */
 static void patch_resolution(pid_t pid, uint64_t more) {
   unsigned w = RES_DEFAULT_WIDTH;
+  g_res_fine = 0; /* the game's steps unless set below (a game before this one may have set it) */
   FILE *f = fopen(OUT_DIR "/resolution.txt", "r");
   if (f) {
     char line[64] = {0};
     unsigned a = 0;
     if (fgets(line, sizeof line, f)) {
-      if (!strncmp(line, "off", 3) || !strncmp(line, "OFF", 3)) {
+      char *s = line_start(line); /* past a byte order mark */
+      if (line_says_off(s)) {
         fclose(f);
         say("resolution: stock, 1440x1536 (resolution.txt says off)");
         return;
       }
-      if (sscanf(line, "%u", &a) == 1 && a >= 1440 && a <= RES_MAX_WIDTH)
+      if (sscanf(s, "%u", &a) == 1 && a >= 1440 && a <= RES_MAX_WIDTH)
         w = a;
       else
         say("resolution: resolution.txt is not a width from 1440 to %u; using %u", RES_MAX_WIDTH,
@@ -1623,6 +2077,19 @@ static void patch_resolution(pid_t pid, uint64_t more) {
   uint64_t base = eboot_mapbase(pid);
   if (!base)
     return;
+  { /* the finer steps go with the budget's lines (patch_budget): not with budget.txt off */
+    char s[16] = {0};
+    FILE *fs = fopen(OUT_DIR "/steps.txt", "r");
+    if (fs) {
+      if (!fgets(s, sizeof s, fs))
+        s[0] = 0;
+      fclose(fs);
+    }
+    const char *st = line_start(s); /* past a byte order mark */
+    g_res_fine = !strncasecmp(st, "game", 4) || says_off("budget.txt") ? 0
+                 : !strncasecmp(st, "fine", 4)                         ? 2
+                                                                       : 1;
+  }
   struct res_change c[48];
   uint64_t got[7];
   int n = res_changes(w / 1440.0, more, c, got);
@@ -1631,16 +2098,271 @@ static void patch_resolution(pid_t pid, uint64_t more) {
     if (kernel_proc_copyout(pid, base + c[i].at, &cur, c[i].bytes) != 0 || cur != c[i].was) {
       say("resolution: 0x%x holds 0x%lx, not the stock build's 0x%lx: stock 1440x1536", c[i].at,
           (unsigned long)cur, (unsigned long)c[i].was);
+      g_res_fine = 0; /* the stock sizes: the budget's lines in the game's proportions */
       return;
     }
   }
   for (int i = 0; i < n; i++)
     kernel_proc_copyin(pid, &c[i].now, base + c[i].at, c[i].bytes);
-  say("resolution: eyes at %lux%lu (stock 1440x1536), the smallest step %lux%lu; render targets "
-      "%lu MB, the small pool %lu MB, the graphics heap %lu MB (stock 200, 10, 872)",
+  say("resolution: eyes at %lux%lu (stock 1440x1536), the smallest step %lux%lu (%s steps); "
+      "render targets %lu MB, the small pool %lu MB, the graphics heap %lu MB (stock 200, 10, 872)",
       (unsigned long)got[3], (unsigned long)got[4], (unsigned long)got[5], (unsigned long)got[6],
+      g_res_fine == 1 ? "evenly spaced" : g_res_fine == 2 ? "fine" : "the game's",
       (unsigned long)(got[0] >> 20), (unsigned long)(got[1] >> 20),
       (unsigned long)(got[2] >> 20));
+}
+
+/* ---- the resolution budget (budget.txt) ----
+ * The game draws each eye's scene at one of four sizes (resolution.txt) and moves between them by
+ * its own GPU times (its controller, 0xf308c0, called from the renderer every second frame): one
+ * size down as soon as a frame's GPU time passes the size's threshold, one up once the next
+ * size's predicted time (0.9 times the pixel ratio times the scene's time) has fitted the frame's
+ * budget for 31 updates. The thresholds are two doubles for each size in its table of sizes
+ * (0x1645040, 32 bytes a size: name, pixels (RES_PIXELS), the two): PS VR's 60 fps frame, 16.67 ms
+ * at the largest size and 17.24 or 18.52 at the smaller ones, whatever the refresh; the budget is
+ * 1000 (0x12b0420; 0x12b0438 for its on-screen readout) over its own frame rate (60, +0x18)
+ * less the frame's time outside the scene. At 120 Hz a frame over 8.33 ms repeats a refresh but
+ * never reaches 16.67 ms, so the game stays at its largest size. With OUT_DIR/budget.txt giving
+ * milliseconds (4 to 20), or without the file, the thresholds are scaled so the largest size's is
+ * that (8.3 ms at 120 Hz, 11.0 at 90, 16.5 at the game's own 60; only 120 measured: on the
+ * 13.5-minute recording 8.3 held 2000 or more a third more of the time than 8.0, with no more
+ * repeated refreshes, 0.06 % against 0.07), the smaller sizes' in the game's own proportion or,
+ * with the finer steps, the same. "off" keeps the
+ * game's. Written at the entry point with the frame rate, each place checked for the stock bytes;
+ * where PS VR2 refuses the 90 Hz mode and the agent goes back to 60 fps, the agent rescales them
+ * for the longer frame (hooks.c game_time_stock). Pairs with lod.txt and shadows.txt: the game
+ * then pays for more detail with its scene size where a scene needs it, not with repeated
+ * refreshes. The agent logs each change of size with the game's own GPU times (hooks.c,
+ * game_res_watch). */
+#define BUDGET_120 8.3
+#define BUDGET_90 11.0
+#define BUDGET_60 16.5
+#define BUDGET_MIN 4.0
+#define BUDGET_MAX 20.0
+/* The step up's own budget, under the step down's: the game climbs when the next size's predicted
+ * frame fits this, and drops when the frame passes the threshold above. Both at 8.0-8.3 ms (run
+ * budget4, 11-04) the game climbed and dropped twice a second through a whole stage, 624 changes
+ * in four minutes and 14-38 repeated refreshes every 10 s where the game's own rules gave 0-1: a
+ * prediction a few percent short of the real cost lands the frame between the two lines. The
+ * game's own band is none (the climb at 1000 / 60 against 16.7, so it climbed and fell every
+ * few seconds in a stage even by its own rules). That costs little, though: on a 13.5-minute
+ * recording (rec7, 11-06) the game's own rules at 2000 changed size 172 times with 0.07 % of
+ * refreshes repeated, while a climb budget of seven eighths of the line and a two-second hold
+ * kept it at the smaller size three quarters of the time for the same 0.08 %. Here the climb
+ * is the game's own, on its corrected clock and the finer steps: the climb line on the drop line
+ * (8.3 ms at 120 Hz) and the next size predicted at 0.9 of its share of the pixels, but only
+ * after two seconds of fitting (the hold below), which keeps the flapping the finer steps would
+ * cause in check. On rec7: 2000 or more 55 % of the time (a steady 1995 or so), 357 changes,
+ * 0.08 % of refreshes repeated (with the game's half second: 1207 changes, 0.24 %; with a climb
+ * line at 15/16 of the drop line and 1.0: 42 %, 0.06 %); worn, the changes didn't show.
+ * budget.txt's second number sets the climb line (2 to 20, at most the first), written as 60
+ * times that where the game keeps 1000 (0x12b0420, and 0x12b0438 for its readout): the game
+ * divides it by its own frame rate, 60 (its controller's +0x18), whatever it asks the output
+ * for; its third the optimism (0.7 to 1.2), its fourth the hold (8 to 127 updates). */
+#define BUDGET_UP_SHARE 1.0
+#define BUDGET_UP_MIN 2.0
+#define BUDGET_UP_MAX 20.0
+#define BUDGET_OPTIMISM 0.9
+/* ... and only once the prediction has fitted for this many of the game's updates in a row (one
+ * every second frame; the game's 31, `cmp ecx, 0x1f` at 0xf309e5, half a second at 120 fps):
+ * 120, two seconds. An imm8, sign-extended: 0x7f is the most it can hold. */
+#define BUDGET_HOLD_AT 0xf309e7
+#define BUDGET_HOLD_WAS 0x1f
+#define BUDGET_HOLD 0x78
+#if BUDGET_HOLD > 0x7f
+#error "BUDGET_HOLD is an imm8 compared signed: 0x7f at most"
+#endif
+#define BUDGET_STOCK (1000.0 / 60.0)
+#define RES_LEVELS 0x1645040
+static const struct {
+  uint32_t at;
+  uint64_t was; /* the double's bits */
+} k_budget_at[8] = {
+    {RES_LEVELS + 32 * 3 + 0x10, 0x40313dcb08d3dcb1ull}, /* 17.24 ms: Hmd_816x870 */
+    {RES_LEVELS + 32 * 3 + 0x18, 0x40313dcb08d3dcb1ull},
+    {RES_LEVELS + 32 * 4 + 0x10, 0x403284bda12f684cull}, /* 18.52: Hmd_960x1080 */
+    {RES_LEVELS + 32 * 4 + 0x18, 0x403284bda12f684cull},
+    {RES_LEVELS + 32 * 5 + 0x10, 0x40313dcb08d3dcb1ull}, /* 17.24: Hmd_1200x1280 */
+    {RES_LEVELS + 32 * 5 + 0x18, 0x40313dcb08d3dcb1ull},
+    {RES_LEVELS + 32 * 6 + 0x10, 0x4030aaaaaaaaaaabull}, /* 16.67: Hmd_1440x1536 */
+    {RES_LEVELS + 32 * 6 + 0x18, 0x40313dcb08d3dcb1ull}, /* 17.24: its second column */
+};
+static const uint32_t k_budget_stepup[2] = {0x12b0420, 0x12b0438};
+#define BUDGET_STEPUP_WAS 0x408f400000000000ull /* 1000.0 */
+/* The step up's optimism: the next size is predicted at 0.9 times the pixel ratio times the
+ * scene's time (0x12b0418; 0x12b0430 for the readout). Measured at 2400 (run budget1, 11-04): the
+ * scene cost 1.38 times as much for 1.44 times the pixels, close to 1.0; the 0.9 is kept
+ * (BUDGET_OPTIMISM), with the two-second hold. */
+static const uint32_t k_budget_margin[2] = {0x12b0418, 0x12b0430};
+#define BUDGET_MARGIN_WAS 0x3feccccccccccccdull /* 0.9 */
+/* BUDGET_OPTIMISM (0.9) by default; budget.txt's third number sets it */
+/* The game's GPU clock. Its spans are GPU clock ticks (0xf902f0: end - start, >> 5, then times
+ * 2^64 / 25: microseconds at the PS4's 800 MHz). On the PS5 the PS4-mode GPU ticks about 2.05
+ * times as fast (runs budget2 and budget3, 11-04: the game's frame against the agent's, first
+ * command buffer to GPU done, 2.00-2.10 in busy scenes), so every GPU time the game sees, and
+ * its readout, read twice the real one: its 16.7 ms thresholds were an 8.1 ms budget at 120 Hz by
+ * accident, and far too tight at 90. The multiplier (the imm64 at 0xf90314) is written for the
+ * clock in OUT_DIR/gpuclock.txt (MHz, 800 to 3000; 1640 without the file) with the budget. */
+#define GPUCLOCK_AT 0xf90314
+#define GPUCLOCK_WAS 0x0a3d70a3d70a3d71ull /* 2^64 / 25 */
+#define GPUCLOCK_MHZ 1640.0
+#define GPUCLOCK_MIN 800.0
+#define GPUCLOCK_MAX 3000.0
+/* How far down the game may step: one size below the scene's base (its controller's +0x2c, -1
+ * where its mode is on, 0 otherwise: `mov edx/eax, -1` at four places, then cmov), two above.
+ * A heavy stage at 2400 sat at 2000 with frames of 8 to 9 ms and the drop rule firing for nothing
+ * (play-budget-lod2.log: four minutes at the floor, 2.6 % of refreshes repeated). With the budget
+ * the floor is two sizes below (1664 at 2400, with the game's steps), and three with the finer
+ * steps (1600 at 2400: every size), reached only while the size above is still over the line. */
+static const uint32_t k_budget_floor[4] = {0x933, 0xc54, 0x1760, 0xbe4bbb}; /* the imm32s */
+#define BUDGET_FLOOR_WAS 0xffffffffu
+#define BUDGET_FLOOR 0xfffffffeu
+#define BUDGET_FLOOR_FINE 0xfffffffdu
+
+/* `fps`: what framerate.txt gave and the game runs at (60 where its changes were refused) */
+static void patch_budget(pid_t pid, int fps) {
+  double ms = fps == 90 ? BUDGET_90 : fps == 120 ? BUDGET_120 : BUDGET_60, up_ms = 0;
+  double margin = BUDGET_OPTIMISM; /* budget.txt's third number */
+  uint8_t hold_n = BUDGET_HOLD;
+  char line[48] = {0};
+  FILE *f = fopen(OUT_DIR "/budget.txt", "r");
+  if (f) {
+    if (!fgets(line, sizeof line, f))
+      line[0] = 0;
+    fclose(f);
+    char *s = line_start(line); /* past a byte order mark: the numbers too */
+    if (line_says_off(s)) {
+      ms = 0;
+    } else {
+      char *rest = NULL;
+      double v = strtod(s, &rest);
+      if (v >= BUDGET_MIN && v <= BUDGET_MAX)
+        ms = v;
+      else
+        say("budget: budget.txt is not off or milliseconds from %g to %g; using %g", BUDGET_MIN,
+            BUDGET_MAX, ms);
+      char *rest2 = NULL;
+      double u = rest ? strtod(rest, &rest2) : 0;
+      if (u >= BUDGET_UP_MIN && u <= BUDGET_UP_MAX)
+        up_ms = u;
+      else if (u != 0)
+        say("budget: budget.txt's second number is not milliseconds from %g to %g; using %g",
+            BUDGET_UP_MIN, BUDGET_UP_MAX, ms * BUDGET_UP_SHARE);
+      char *rest3 = NULL;
+      double m = rest2 && rest2 != rest ? strtod(rest2, &rest3) : 0;
+      if (m >= 0.7 && m <= 1.2)
+        margin = m;
+      else if (m != 0)
+        say("budget: budget.txt's third number is not a share from 0.7 to 1.2; using %g",
+            BUDGET_OPTIMISM);
+      /* the fourth: the game's updates (one every second frame) a climb waits for, 8 to 127 */
+      double h = rest3 && rest3 != rest2 ? strtod(rest3, NULL) : 0;
+      if (h >= 8 && h <= 0x7f)
+        hold_n = (uint8_t)h;
+      else if (h != 0)
+        say("budget: budget.txt's fourth number is not updates from 8 to 127; using %u", hold_n);
+    }
+  }
+  if (ms <= 0) {
+    say("budget: the game's own (its scene size steps down above 16.7 ms of its GPU clock, which "
+        "reads about double on a PS5)");
+    return;
+  }
+  /* A climb line may reach the drop line (the game's own rules have it there, and with the
+   * two-second hold that cost no more repeated refreshes on rec7); above it, it is kept at it.
+   * Without one in budget.txt, BUDGET_UP_SHARE of it: the drop line itself. */
+  if (up_ms > ms) {
+    say("budget: the climb budget %.1f ms is kept at the drop line, %.1f", up_ms, ms);
+    up_ms = ms;
+  }
+  if (up_ms <= 0)
+    up_ms = ms * BUDGET_UP_SHARE;
+  uint64_t base = eboot_mapbase(pid);
+  if (!base)
+    return;
+  uint64_t now[8], up, mg;
+  memcpy(&mg, &margin, 8);
+  double got[4];
+  for (int i = 0; i < 8; i++) {
+    double d;
+    memcpy(&d, &k_budget_at[i].was, 8);
+    /* the game's lines are looser at its smaller sizes (17.2-18.5 against 16.7): with the finer
+     * steps every size gets the same line, so no size keeps frames over the refresh */
+    d = g_res_fine ? ms : d * ms / BUDGET_STOCK;
+    memcpy(&now[i], &d, 8);
+    if (i % 2 == 0)
+      got[i / 2] = d;
+  }
+  { /* run budget6: with 120 assumed the climb budget was 14 ms, a climb every two seconds */
+    double d = up_ms * 60;
+    memcpy(&up, &d, 8);
+  }
+  for (int i = 0; i < 8; i++) {
+    uint64_t cur = 0;
+    if (kernel_proc_copyout(pid, base + k_budget_at[i].at, &cur, 8) != 0 ||
+        cur != k_budget_at[i].was) {
+      say("budget: 0x%x holds 0x%lx, not the stock build's: the game's own", k_budget_at[i].at,
+          (unsigned long)cur);
+      return;
+    }
+  }
+  double mhz = read_setting("gpuclock.txt");
+  if (mhz != 0 && (mhz < GPUCLOCK_MIN || mhz > GPUCLOCK_MAX))
+    say("budget: gpuclock.txt is not MHz from %g to %g; using %g", GPUCLOCK_MIN, GPUCLOCK_MAX,
+        GPUCLOCK_MHZ);
+  if (mhz < GPUCLOCK_MIN || mhz > GPUCLOCK_MAX)
+    mhz = GPUCLOCK_MHZ;
+  /* microseconds = ticks / 32 * clock / 2^64: clock = 2^64 * 32 / MHz */
+  uint64_t clock = (uint64_t)(18446744073709551616.0 * 32.0 / mhz), cc = 0;
+  if (kernel_proc_copyout(pid, base + GPUCLOCK_AT, &cc, 8) != 0 || cc != GPUCLOCK_WAS) {
+    say("budget: 0x%x holds 0x%lx, not the stock build's: the game's own", GPUCLOCK_AT,
+        (unsigned long)cc);
+    return;
+  }
+  uint8_t hold = hold_n, ch = 0;
+  if (kernel_proc_copyout(pid, base + BUDGET_HOLD_AT, &ch, 1) != 0 || ch != BUDGET_HOLD_WAS) {
+    say("budget: 0x%x holds 0x%x, not the stock build's: the game's own", BUDGET_HOLD_AT, ch);
+    return;
+  }
+  uint32_t floor = g_res_fine ? BUDGET_FLOOR_FINE : BUDGET_FLOOR;
+  for (int i = 0; i < 4; i++) {
+    uint32_t cf = 0;
+    if (kernel_proc_copyout(pid, base + k_budget_floor[i], &cf, 4) != 0 || cf != BUDGET_FLOOR_WAS) {
+      say("budget: 0x%x holds 0x%x, not the stock build's: the game's own", k_budget_floor[i], cf);
+      return;
+    }
+  }
+  for (int i = 0; i < 2; i++) {
+    uint64_t cur = 0, cm = 0;
+    if (kernel_proc_copyout(pid, base + k_budget_stepup[i], &cur, 8) != 0 ||
+        cur != BUDGET_STEPUP_WAS) {
+      say("budget: 0x%x holds 0x%lx, not the stock build's: the game's own", k_budget_stepup[i],
+          (unsigned long)cur);
+      return;
+    }
+    if (kernel_proc_copyout(pid, base + k_budget_margin[i], &cm, 8) != 0 ||
+        cm != BUDGET_MARGIN_WAS) {
+      say("budget: 0x%x holds 0x%lx, not the stock build's: the game's own", k_budget_margin[i],
+          (unsigned long)cm);
+      return;
+    }
+  }
+  for (int i = 0; i < 8; i++)
+    kernel_proc_copyin(pid, &now[i], base + k_budget_at[i].at, 8);
+  for (int i = 0; i < 2; i++) {
+    kernel_proc_copyin(pid, &up, base + k_budget_stepup[i], 8);
+    kernel_proc_copyin(pid, &mg, base + k_budget_margin[i], 8);
+  }
+  kernel_proc_copyin(pid, &clock, base + GPUCLOCK_AT, 8);
+  kernel_proc_copyin(pid, &hold, base + BUDGET_HOLD_AT, 1);
+  for (int i = 0; i < 4; i++)
+    kernel_proc_copyin(pid, &floor, base + k_budget_floor[i], 4);
+  say("budget: the game steps its scene size down above %.1f ms of GPU a frame at its largest "
+      "size (%.1f, %.1f and %.1f ms at the smaller ones), %s sizes below a scene's base at most, "
+      "and back up once the next size, predicted at %.2f times its share of the pixels, has fitted "
+      "%.2f ms less what the frame spends outside the scene for %u updates; its GPU clock %.0f MHz "
+      "(budget.txt, gpuclock.txt)",
+      got[3], got[2], got[1], got[0], g_res_fine ? "three" : "two", margin, up_ms, hold, mhz);
 }
 
 /* ---- 90 fps (framerate.txt) ----
@@ -1664,10 +2386,25 @@ static void patch_resolution(pid_t pid, uint64_t more) {
  * frame for every refresh at 120 Hz, see hooks.c's 120 fps section), 90, or 60 (the game as it
  * is). */
 #define FPS_DEFAULT 120
-static const struct {
+/* 8 bytes of the game's code at `at`: the stock build's, and ours */
+struct code_change {
   uint32_t at;
   uint64_t was, now;
-} k_fps_changes[] = {
+};
+/* All or none: every place checked for the stock bytes first. Back: n when all were written,
+ * else the first place that differs (what it holds in *held). */
+static unsigned patch_code(pid_t pid, uint64_t base, const struct code_change *c, unsigned n,
+                           uint64_t *held) {
+  for (unsigned i = 0; i < n; i++) {
+    *held = 0;
+    if (kernel_proc_copyout(pid, base + c[i].at, held, 8) != 0 || *held != c[i].was)
+      return i;
+  }
+  for (unsigned i = 0; i < n; i++)
+    kernel_proc_copyin(pid, &c[i].now, base + c[i].at, 8);
+  return n;
+}
+static const struct code_change k_fps_changes[] = {
     /* the physics step (0xc2dea0): mov rdi, [rdi+0x20]; vmovss [rdi+0x2760], xmm0; jmp <step>
      * becomes mov rdi, [rdi+0x20]; vmovd eax, xmm0; push rax; push rdi; push rdi; call <step>;
      * pop rdi; pop rdi; pop rax; mov [rdi+0x2760], eax; ret */
@@ -1685,17 +2422,44 @@ static const struct {
 };
 #define FPS_NCHANGES (sizeof k_fps_changes / sizeof k_fps_changes[0])
 
+/* ---- the water decals in both eyes ----
+ * With PS VR2's lopsided eyes (tangents 1.84 out, 0.95 in) the water gun's puddles showed in the
+ * left eye only (AstroQuest #18), right with any symmetric view. The decals' screen pass runs once
+ * and clips its viewport to a rect projected with the CENTER view (0xf606f0.., the viewport set
+ * at 0xf60edd), which cuts the right eye's side off. Its two constant loads swapped, the rect
+ * starts as the whole target. Felt 2026-11-15: puddles in both eyes. (The frame pass also copies
+ * the per-eye descriptions crossed, 0xfb7f8c/0xfb80e3; righting that changed nothing seen.) */
+static const struct code_change k_view_changes[] = {
+    {0xf606ab, 0x00341ecd0510f8c5ull, 0x00341edd0510f8c5ull}, /* vmovups 0x12a2580 -> 0x12a2590 */
+    {0xf606ca, 0x00341ebe0d10f8c5ull, 0x00341eae0d10f8c5ull}, /* vmovups 0x12a2590 -> 0x12a2580 */
+};
+#define VIEW_NCHANGES (sizeof k_view_changes / sizeof k_view_changes[0])
+static void patch_view_fix(pid_t pid) {
+  uint64_t base = eboot_mapbase(pid), held;
+  if (!base)
+    return;
+  /* both or neither: one alone would leave the rect half swapped */
+  unsigned bad = patch_code(pid, base, k_view_changes, VIEW_NCHANGES, &held);
+  if (bad < VIEW_NCHANGES) {
+    say("water decals: 0x%x holds 0x%lx, not the stock build's: left alone",
+        k_view_changes[bad].at, (unsigned long)held);
+    return;
+  }
+  say("water decals: drawn over each eye's whole view (not the centre view's)");
+}
+
 static void patch_frame_rate(pid_t pid) {
   char line[32] = {0};
   int fps = FPS_DEFAULT;
   FILE *f = fopen(OUT_DIR "/framerate.txt", "r");
   if (f) {
     if (fgets(line, sizeof line, f))
-      fps = atoi(line);
+      fps = atoi(line_start(line)); /* past a byte order mark */
     fclose(f);
   }
   if (fps == 60) {
     say("frame rate: 60 fps, reprojected to 120 Hz (framerate.txt)");
+    patch_budget(pid, 60);
     return;
   }
   if (fps != 90 && fps != 120) {
@@ -1705,21 +2469,19 @@ static void patch_frame_rate(pid_t pid) {
   uint64_t base = eboot_mapbase(pid);
   if (!base || !g_base)
     return;
-  for (unsigned i = 0; i < FPS_NCHANGES; i++) {
-    uint64_t cur = 0;
-    if (kernel_proc_copyout(pid, base + k_fps_changes[i].at, &cur, 8) != 0 ||
-        cur != k_fps_changes[i].was) {
-      say("frame rate: 0x%x holds 0x%lx, not the stock build's: 60 fps", k_fps_changes[i].at,
-          (unsigned long)cur);
-      return;
-    }
+  uint64_t held;
+  unsigned bad = patch_code(pid, base, k_fps_changes, FPS_NCHANGES, &held);
+  if (bad < FPS_NCHANGES) {
+    say("frame rate: 0x%x holds 0x%lx, not the stock build's: 60 fps", k_fps_changes[bad].at,
+        (unsigned long)held);
+    patch_budget(pid, 60);
+    return;
   }
-  for (unsigned i = 0; i < FPS_NCHANGES; i++)
-    kernel_proc_copyin(pid, &k_fps_changes[i].now, base + k_fps_changes[i].at, 8);
   uint32_t pace[2] = {1, fps == 90 ? 90u : 0u}; /* frame_pace, refresh_hz (0: 120) */
   kernel_proc_copyin(pid, pace, g_base + g_hdroff + offsetof(struct a_header, frame_pace), 8);
   say("frame rate: a frame for every refresh of PS VR2 at %d Hz (up to %d fps), the game's time "
       "step following its frames", fps, fps);
+  patch_budget(pid, fps);
 }
 
 /* ---- sharper shadows, more distant detail (shadows.txt, lod.txt) ----
@@ -1755,6 +2517,10 @@ static void patch_frame_rate(pid_t pid) {
 #define SPX_FAR_MAX 20.0
 #define SPX_LOD_MIN 0.1 /* below 1 makes the change easy to see */
 #define SPX_LOD_MAX 4.0
+/* Without lod.txt: twice the game's detail distances. At 2400 with the resolution budget it cost
+ * nothing measurable (runs budget8 and budget9, 11-04: the same GPU time in the same stage
+ * minute); lod.txt saying 1 keeps the game's own. */
+#define SPX_LOD_DEFAULT 2.0
 /* The list's second and third entries: the size each stands for (mov esi, size) and its text. */
 static const uint32_t k_shadow_at[4] = {0x241d2c, 0x241d45, 0x110e66a, 0x110e66f};
 static const uint32_t k_shadow_was[4] = {0x600, 0x400, 0x36333531, 0x34323031}; /* "1536" "1024" */
@@ -1778,7 +2544,7 @@ static double read_setting(const char *name) {
   if (!fgets(line, sizeof line, f))
     line[0] = 0;
   fclose(f);
-  double v = strtod(line, NULL);
+  double v = strtod(line_start(line), NULL); /* past a byte order mark */
   return v == v ? v : 0; /* "nan": as if not there */
 }
 
@@ -1906,7 +2672,7 @@ static int patch_shadow_list(pid_t pid, unsigned list) {
 /* the room the larger shadow maps take in the render targets' pool (0: none) */
 static uint64_t patch_scenes(pid_t pid) {
   double lod = read_setting("lod.txt");
-  lod = lod > 0 ? clampd(lod, SPX_LOD_MIN, SPX_LOD_MAX) : 1.0;
+  lod = lod > 0 ? clampd(lod, SPX_LOD_MIN, SPX_LOD_MAX) : SPX_LOD_DEFAULT;
   double shadows_d = read_setting("shadows.txt");
   int shadows = shadows_d == shadows_d ? (int)clampd(shadows_d, 0, 8192) : 0, list = -1;
   for (unsigned i = 0; i < sizeof k_shadow_lists / sizeof k_shadow_lists[0]; i++)
@@ -2038,6 +2804,11 @@ static int inject(pid_t pid) {
       continue;
     }
     if (a == -3) {
+      if (time(NULL) - g_launched_at < 20) {
+        /* launched from here: what ended is its first image, the game's is next */
+        usleep(20000);
+        continue;
+      }
       say("attach: game %d ended (status 0x%x)", pid, st);
       return -1;
     }
@@ -2053,7 +2824,10 @@ static int inject(pid_t pid) {
         uint64_t shadows = patch_scenes(pid); /* before the game reads a scene's settings */
         patch_resolution(pid, shadows);       /* before the game makes a render target */
         patch_frame_rate(pid);
+        patch_view_fix(pid);
         patch_aniso(pid);
+        patch_gadget(pid);
+        patch_head(pid);
         pt_detach(pid, 0);
         pt_tid = 0;
         say("agent in at the entry point");
@@ -2081,6 +2855,11 @@ static int inject(pid_t pid) {
       say("frame rate: the game's own 60 fps (the game had started: its frame rate wasn't set)");
       if (g_aniso_entry)
         say("aniso: off (the game had started: its samplers are set up)");
+      if (g_gadget_entry)
+        say("gadget: unknown (the game had started: its gadget function is in use)");
+      say("head: no hooks, the headset's motor silent (the game had started: its functions are "
+          "in use)");
+      say("water decals: left alone (the game had started)");
       return 0;
     }
     usleep(20000);
@@ -2186,7 +2965,7 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
       }
       rpos = sh.log_wpos;
     }
-    if (sh.cmd >= 2 && sh.cmd <= 11 && sh.cmd_seq != sh.cmd_ack) {
+    if (sh.cmd >= 2 && sh.cmd <= 12 && sh.cmd_seq != sh.cmd_ack) {
       if (sh.cmd == 2)
         say("resolved %d late imports", resolve_missing(pid));
       else if (sh.cmd == 5) {
@@ -2212,7 +2991,20 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
       else if (sh.cmd == 6) {
         char nid[16] = {0};
         kernel_proc_copyout(pid, sh.cmd_arg[1], nid, 15);
-        override_import(pid, sh.cmd_arg[0], nid, sh.cmd_arg[2]);
+        cmd_result(pid, shared, sh.cmd_seq,
+                   (uint64_t)override_import(pid, sh.cmd_arg[0], nid, sh.cmd_arg[2]));
+      }
+      else if (sh.cmd == 12) {
+        /* a module the agent's own search missed (its handle past the scan, as AvPlayer's in
+         * about one game of fifteen: the tutorial videos blank), by name in the process's list */
+        char mod[64] = {0};
+        uint32_t h;
+        uint64_t found = ~0ull;
+        if (kernel_proc_copyout(pid, sh.cmd_arg[0], mod, sizeof mod - 1) == 0 &&
+            kernel_dynlib_handle(pid, mod, &h) == 0)
+          found = h;
+        say("find: %s is module %ld", mod, (long)(int64_t)found);
+        cmd_result(pid, shared, sh.cmd_seq, found);
       }
       else if (sh.cmd == 10)
         serve_model(pid, shared, sh.cmd_arg);
@@ -2282,12 +3074,17 @@ int main(void) {
            "few seconds.", CTL_PORT);
     return 1;
   }
-  say("resident, agent %ld bytes", (long)(agent_elf_end - agent_elf));
+#ifndef RELEASE
+  say("resident (pid %d), agent %ld bytes; a test build (test.txt, docs/TESTING.md)", (int)getpid(),
+      (long)(agent_elf_end - agent_elf));
+#else
+  say("resident (pid %d), agent %ld bytes", (int)getpid(), (long)(agent_elf_end - agent_elf));
+#endif
   if (find_astro(-1) < 0) /* a re-send with the game open says nothing */
     notify("AstroBotVR2 is ready. Start Astro Bot.");
   pid_t done = -1;
   for (;;) {
-    pid_t pid = find_astro(done);
+    pid_t pid = g_launching ? -1 : find_astro(done); /* not while the launcher makes it */
     if (pid < 0) {
       if (ctl_quit_requested(1)) {
         say("a newer injector took over");
@@ -2320,6 +3117,9 @@ int main(void) {
         continue;
       }
       say("hooks live");
+#ifndef RELEASE
+      unlink(OUT_DIR "/test.txt"); /* a test run is one start: the next is an ordinary one */
+#endif
       FILE *st = fopen(OUT_DIR "/agent_state", "w");
       if (st) {
         fprintf(st, "%d 0x%lx 0x%lx 0x%lx\n", pid, (long)g_base, (long)g_hdroff, (long)g_size);

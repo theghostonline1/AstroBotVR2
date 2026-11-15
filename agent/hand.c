@@ -548,6 +548,22 @@ static int wait_equeue(void *eq, void *ev, int num, int *out, u32 *timo) {
   return 0;
 }
 
+/* ---------------------------------------------------------------- the controllers' hold */
+/* VrTracker2's "are the Sense controllers in use" export (IB0qcDVu8vU): *out = 1 holds hand
+ * tracking back, the camera never started. On 10.x (VrTracker2 0x8ae0) it says 1 unless both
+ * Sense controllers are read and still (tracked: still for 3 s; else no buttons for 1 s and no
+ * touch for 0.5 s), from a VrTracker2 thread that zeroes it all when a Sense controller's pad
+ * handle is missing; Astro Bot never opens them, so the answer stayed 1 and VrHand's manager
+ * (10.01 +0x1b5c4) slept and pushed empty results for ever. 12.40 (0x8f00) reads a flag the
+ * same thread sets while a Sense controller is in use and clears once it is still, 0 from the
+ * start, so it ran; answered on every firmware, as Astro Bot never uses the Sense controllers
+ * and an unread import is left alone. */
+static int sense_hold(u32 *out) {
+  if (out)
+    *out = 0;
+  return 0;
+}
+
 /* ---------------------------------------------------------------- the models */
 /* VrTracker2's "set VR model" contract (from PS5VR): 0 and *out = bytes; 0x8a740006 bad
  * arguments; 0x8a740009 the buffer is too small. Model 2v+1 = handCenter_%02d, 2v+2 handPose. */
@@ -636,11 +652,15 @@ static int load_lib(void) {
   vr2_override(g_lib, NID_sceAgcDriverDeleteEqEvent, (void *)delete_eq_event);
   vr2_override(g_lib, NID_sceKernelWaitEqueue, (void *)wait_equeue);
   vr2_override(g_lib, "9R6W33Au4B4", (void *)read_model);
+  vr2_override(g_lib, "IB0qcDVu8vU", (void *)sense_hold); /* every firmware: see sense_hold */
   agent_call(CMD_RESOLVE, 0, 0, 0, 0, 3000, 0, 0);
   return sceVrHandInitialize && sceVrHandStart && sceVrHandStop && sceVrHandGetResult ? 0 : -1;
 }
 
 static int start(void) {
+  /* never from the reserve (vr2.c): with its work and pool in the extra segment the game stopped
+   * inside VrHand's start, credentials raised (SummerLessonVR2 2026-11-04); Ghost VR's hand.c
+   * found its first VrHand start took the console down from there */
   void *work = vr2_dalloc(HAND_WORK, 0x10000);
   g_pool = vr2_dalloc(POOL_SIZE, 0x10000);
   if (!work || !g_pool) {

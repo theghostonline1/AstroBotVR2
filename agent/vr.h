@@ -74,10 +74,28 @@ void vr_recenter(void);
 void vr_request_recenter(const char *why);
 int vr_reset_event(int take); /* a ResetVrPosition owed to the game (take: and hand it over) */
 void vr_pad_read(u8 *sample); /* one 0x78-byte scePadRead sample; may hold back buttons */
+int vr_swipe(void);           /* a swipe forward on the touchpad, from pads.c's left trigger (1: taken) */
 /* pads.c: the DualSense's adaptive triggers and the touchpad on its triggers */
 void pads_start(void);
 s32 pads_read(s32 handle, u8 *data, s32 num, s32 n);
+/* Test mode (test.txt, payload main.c, tools/testrun.sh; not in a release build, make RELEASE=1,
+ * where g_test is 0 and all of it compiles away): the controller recorded to the log or played
+ * back from pad.txt (pads.c), the headset counted as worn (vr2.c). */
+#define TEST_RECORD 1u
+#define TEST_REPLAY 2u
+#define TEST_MOUNTED 4u
+#define TEST_FRAMES 8u /* `frames`: a line per frame handed over and per repeated refresh */
+#define TEST_MARK 16u  /* `mark`: L3+R3 puts "mark #n at <s>" in the log, the controller buzzes */
+#ifndef RELEASE
+extern u32 g_test;
+extern volatile u32 g_mark_n; /* hooks.c: the marks so far (head.c dumps the effects before one) */
+s32 pads_test_read(s32 handle, u8 *data, s32 num, s32 n);
+void test_head(struct pose *p); /* vr.c: the head's game pose recorded, or the script's */
+#else
+#define g_test 0u
+#endif
 int pads_vibration(s32 handle, const u8 *param);
+void pads_rumble(u8 out[2]); /* the game's last rumble levels (large, small) */
 void vr_game_to_tracker(const struct pose *g, float pos[3], float rot[4]);
 int vr2_head_pose(u64 time, float pos[3], float quat[4]);
 int hand_palm(int hand, float pos[3]); /* hand.c: 0 left, 1 right; VrTracker2 space; 1 = seen */

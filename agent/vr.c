@@ -462,17 +462,26 @@ static struct {
 #define SWIPE_HOLD 80000  /* us at its end */
 #define SWIPE_APART 80000 /* us off the pad between two */
 static struct {
-  u32 was, swipes, doing, arrived;
+  u32 was, swipes, doing, arrived, by_l2, l2;
   u64 landed, moved, arrived_at, lifted;
   float y;
   u8 id;
 } g_swipe;
 
+/* pads.c: the left trigger pulled with the hook rope or the throwing stars in hand (the same
+ * thread, before vr_pad_read of the same sample) */
+int vr_swipe(void) {
+  if (g_swipe.swipes >= 2)
+    return 0; /* two waiting already: asked again at the next sample */
+  g_swipe.swipes++, g_swipe.by_l2++;
+  return 1;
+}
+
 static void swipe_touch(u8 *d, u32 b, u64 t) {
   /* a real finger has the pad; a touch with an id 0x40-0x7f is pads.c's L2 pull, which a swipe
    * takes over */
   if (d[0x34] && !(d[0x40] & 0x40)) {
-    g_swipe.doing = g_swipe.swipes = 0;
+    g_swipe.doing = g_swipe.swipes = g_swipe.by_l2 = 0;
     g_swipe.was = b;
     return;
   }
@@ -483,6 +492,9 @@ static void swipe_touch(u8 *d, u32 b, u64 t) {
     if (!g_swipe.swipes || (g_swipe.lifted && t - g_swipe.lifted < SWIPE_APART))
       return;
     g_swipe.swipes--;
+    g_swipe.l2 = g_swipe.by_l2 > 0;
+    if (g_swipe.l2)
+      g_swipe.by_l2--;
     g_swipe.doing = 1, g_swipe.arrived = 0;
     g_swipe.landed = g_swipe.moved = t;
     g_swipe.y = SWIPE_FROM;
@@ -500,8 +512,8 @@ static void swipe_touch(u8 *d, u32 b, u64 t) {
       } else if (t - g_swipe.arrived_at >= SWIPE_HOLD) {
         g_swipe.doing = 0, g_swipe.lifted = t;
         static u32 n;
-        if (n++ < 8)
-          LOG("pad: R1 swiped forward on the touchpad (%u ms)",
+        if (n++ < 12)
+          LOG("pad: %s swiped forward on the touchpad (%u ms)", g_swipe.l2 ? "L2" : "R1",
               (u32)((t - g_swipe.landed) / 1000));
         return;
       }
@@ -671,6 +683,10 @@ void vr_get_pose(int hmd, u64 prediction_time, struct tracked *out) {
          steps += steps > 0 ? -1 : 1)
       turn_view(steps > 0);
     to_game(g_seat.pos, g_seat.yaw_inv, p, q, &out->pose);
+#ifndef RELEASE
+    if (g_test & (TEST_RECORD | TEST_REPLAY))
+      test_head(&out->pose);
+#endif
     head_velocity(&out->pose, prediction_time ? prediction_time : now, out->vel, out->ang_vel);
     memcpy(g_head.game_rot, out->pose.rot, 16);
     g_head.game_valid = 1;
@@ -684,6 +700,10 @@ void vr_get_pose(int hmd, u64 prediction_time, struct tracked *out) {
   } else {
     /* Seated 1.5 m in front of the camera, facing it (-z). */
     set_pose(&out->pose, 0.0f, 0.0f, 1.5f);
+#ifndef RELEASE
+    if (g_test & TEST_REPLAY)
+      test_head(&out->pose);
+#endif
   }
   out->head = out->pose;
   __atomic_fetch_add(&g_hmd_reads, 1, __ATOMIC_RELAXED);
@@ -691,6 +711,72 @@ void vr_get_pose(int hmd, u64 prediction_time, struct tracked *out) {
   eye_pose(&out->pose, -g_vr.ipd * 0.5f, &out->eye[0]);
   eye_pose(&out->pose, g_vr.ipd * 0.5f, &out->eye[1]);
 }
+
+#ifndef RELEASE
+/* Test mode (test.txt, pads.c): the head's pose as the game gets it, recorded to the log as
+ * `head:` lines (ms of process time, position, rotation; one at most every 50 ms, when it has
+ * moved), or taken from head.txt (the same lines, read into g_head_script by the injector),
+ * since the game's menus are chosen by looking at them. */
+struct head_step {
+  u32 t_ms;
+  float pos[3], rot[4];
+};
+struct head_step g_head_script[8192];
+u32 g_head_script_n;
+
+void test_head(struct pose *p) {
+  u64 now = now_us();
+  u32 t = (u32)(now / 1000);
+  if (g_test & TEST_RECORD) {
+    static struct head_step last;
+    static u64 next;
+    if (now < next)
+      return;
+    float dx = p->pos[0] - last.pos[0], dy = p->pos[1] - last.pos[1], dz = p->pos[2] - last.pos[2];
+    float dot = p->rot[0] * last.rot[0] + p->rot[1] * last.rot[1] + p->rot[2] * last.rot[2] +
+                p->rot[3] * last.rot[3];
+    if (dx * dx + dy * dy + dz * dz < 0.01f * 0.01f && (dot > 0.99995f || dot < -0.99995f))
+      return;
+    last.t_ms = t;
+    memcpy(last.pos, p->pos, 12);
+    memcpy(last.rot, p->rot, 16);
+    next = now + 50000;
+    LOG("head: %u %f %f %f %f %f %f %f", t, p->pos[0], p->pos[1], p->pos[2], p->rot[0], p->rot[1],
+        p->rot[2], p->rot[3]);
+    return;
+  }
+  static u32 i;
+  while (i < g_head_script_n && g_head_script[i].t_ms <= t)
+    i++;
+  if (!i)
+    return;
+  const struct head_step *a = &g_head_script[i - 1];
+  memcpy(p->pos, a->pos, 12);
+  memcpy(p->rot, a->rot, 16);
+  if (i < g_head_script_n) {
+    /* between two samples (50 ms apart at most): the pose moved on, else the view turns in
+     * steps (seen on the TV mirror, which shows the frames as drawn) */
+    const struct head_step *b = &g_head_script[i];
+    float f = b->t_ms > a->t_ms ? (float)(t - a->t_ms) / (float)(b->t_ms - a->t_ms) : 0.0f;
+    if (f > 1.0f)
+      f = 1.0f;
+    float dot = a->rot[0] * b->rot[0] + a->rot[1] * b->rot[1] + a->rot[2] * b->rot[2] +
+                a->rot[3] * b->rot[3];
+    float sgn = dot < 0.0f ? -1.0f : 1.0f, n2 = 0.0f;
+    for (int k = 0; k < 3; k++)
+      p->pos[k] += (b->pos[k] - a->pos[k]) * f;
+    for (int k = 0; k < 4; k++) {
+      p->rot[k] += (sgn * b->rot[k] - a->rot[k]) * f;
+      n2 += p->rot[k] * p->rot[k];
+    }
+    if (n2 > 0.0f) {
+      float inv = 1.0f / fsqrt(n2);
+      for (int k = 0; k < 4; k++)
+        p->rot[k] *= inv;
+    }
+  }
+}
+#endif
 
 /* The seat follows the head again at the next live pose; the game's origin follows it there
  * (ResetVrPosition, above). */

@@ -30,9 +30,9 @@ the controller.
 - Taking the headset off pauses the game, putting it back on carries on
 - The PS VR2 field of view: the game is told the headset's real lens angles,
   so the picture fills the view at the right scale
-- A sharper picture: the game draws each eye at 2000x2136 instead of its own
-  1440x1536, about one of its pixels for each of the headset's (see
-  Resolution)
+- A sharper picture: the game draws each eye at up to 2400x2560 instead of its
+  own 1440x1536, more of its pixels than the headset has, stepping down a size
+  in the busiest scenes to hold 120 fps (see Resolution)
 - The controller: the game's in-world DualShock 4 follows your controller's
   orientation (a DualSense works)
 - Hand tracking: hold the controller with both hands and the in-game one sits
@@ -58,8 +58,10 @@ Known limits:
   With one hand the PS VR2 loses track of it most of the time, so the
   controller goes back to its fixed spot in front of you. You can move that
   spot (see Controls).
-- Hand tracking is on firmware **13.60**, **13.42**, **13.40**, **13.20**, **12.70**, **12.60**, **12.40**, **12.00**, **10.20** and
-  **10.01** only for now (13.42, 13.40, 13.20, 12.70, 12.60, 12.00, 10.20 and 10.01 not tested on a console yet). On other
+- Hand tracking is on firmware **13.60**, **13.42**, **13.40**, **13.20**, **13.00**, **12.70**, **12.60**,
+  **12.40**, **12.02**, **12.00**, **10.20** and **10.01** only for now (13.42, 13.40, 13.20,
+  12.70, 12.60, 12.02, 12.00, 10.20 and 10.01 not tested on a console yet; on the one 13.00
+  console tested it runs but rarely finds a hand, still being looked into). On other
   firmware the controller stays at its fixed spot and only its rotation is
   live, like before. Each firmware needs one file to get it, see below.
 - When the game shows its pause menu, the TV shows the headset view rather
@@ -105,7 +107,8 @@ PS VR, the rest comes from AstroQuest):
 - **R1**: a swipe forward on the touchpad, once a press: shoots the hook,
   throws the stars (the last boss wants them faster than a thumb swipes) and
   opens the chests. R1 still reaches the game, and a finger on the touchpad
-  works as before.
+  works as before. With the hook or the stars in hand, L2 makes the same
+  swipe (see Triggers).
 
 With **L1 held** (the game doesn't use L1 while you play), these don't reach
 the game:
@@ -150,9 +153,12 @@ Needs the [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk), LLVM
 (clang and ld.lld) and Python 3:
 
     export PS5_PAYLOAD_SDK=~/ps5sdk/opt/ps5-payload-sdk
-    make
+    make RELEASE=1
 
-The output is `payload/astrobotvr2.elf`. The in-game part (`agent/`) is built
+The output is `payload/astrobotvr2.elf`. Without `RELEASE=1` it is the test build,
+which plays the same but can also run the game without a player and record
+what the frames do ([docs/TESTING.md](docs/TESTING.md)); a release build has none
+of that. The in-game part (`agent/`) is built
 first and embedded in it. The GPU shaders' headers (`agent/mirror_gcn.h`,
 `agent/filter_gcn.h`) are checked in; rebuilding them after changing their
 sources also needs LLVM's `llvm-mc`, `llc` and `llvm-objcopy` with the AMDGPU
@@ -195,22 +201,33 @@ its rotation is live.
 
 On a PS4 Pro the game draws each eye at up to 1440x1536, and PS VR2's panels
 are 2000x2040, so the picture was stretched to fill them. Now the game draws at
-2000x2136 an eye: every size its variable resolution moves between (816x870 to
-1440x1536) grows by the same factor, the pictures it hands to the headset with
-the largest, and the memory they take with them (its render-target pools and
-the graphics memory they come from). The game then draws everything at that
-size itself: a sharper picture, not an enlarged one. 60 and 90 fps held on a
-12.40 console at 2000; where a scene is heavier, the game steps down a size as
-it always did.
+up to 2400x2560 an eye: every size its variable resolution moves between
+(816x870 to 1440x1536) grows by the same factor, the pictures it hands to the
+headset with the largest, and the memory they take with them (its render-target
+pools and the graphics memory they come from). The game then draws everything
+at that size itself: a sharper picture, not an enlarged one, and at 2400 more
+pixels than the panels have, scaled down to them. Where a scene is heavier, the
+game steps down a size (to 1600 at the least, see Frame rate): on a 12.40
+console with the same 150 s of play replayed, 119.5 fps or more in every 10 s
+window, no frame lost, 2400 about 40 % of the time.
 
 To pick another size, put its width in `/data/astrobotvr2/resolution.txt`: from
-1441 to 2000 (the height follows), or `off` for the game's own 1440x1536. It is
+1441 to 2400 (the height follows; 2000 matches the panels and steps down less
+often), or `off` (or `0`) for the game's own 1440x1536. It is
 read each time the game starts, so no need to send the payload again. It only
 takes effect when the game is started after the payload: sent with the game
 already open, the game keeps its own sizes until it is started again.
 
-2000 is also the most it takes: the game's graphics memory has to fit beside
-PS VR2's, and at 2400 the game went down as it started.
+What a size costs is the GPU's time a frame, measured on a 12.40 console with
+the same four minutes of play replayed (menus, then a busy stage) before the
+game's own steps were set for the refresh (Frame rate): at 120 fps,
+at 2000 about one frame in 1,500 is shown twice; 2048 about one in 1,000; 2400 one in
+200 (half a percent, the GPU at the limit of the 8.3 ms a refresh gives it); at
+90 fps, 2400 shows every frame once. Memory no longer sets the limit: PS VR2's
+own buffers live in a part of the game's memory container that a PS4 game is
+never told about (see `docs/HOW-IT-WORKS.md`, section 4), so the game keeps its
+whole range for its scenes, and a block it is refused there is served from the
+same place.
 
 Where the game keeps its sizes and its render-target memory, and how much
 memory a size takes, come from AstroQuest's PC version, which does the same in
@@ -244,13 +261,45 @@ the 90 Hz mode, the game goes back to 60 by itself and the log says so.
 `frametimer.txt` saying `0` keeps the game's own 3 ms timer at 120 (for
 comparison; it judders).
 
-## Shadows and detail (optional, off by default)
+The game draws its scene at one of four sizes and steps between them by its
+own GPU times: down a size when a frame passes a threshold made for PS VR's
+60 fps frame, back up once the next size is predicted to fit. On a PS5 those
+times read about double (the game counts GPU ticks at the PS4's 800 MHz, and
+the PS4-mode GPU here ticks at about 1640 MHz), so by accident its 16.7 ms
+threshold was an 8 ms budget at 120 Hz, far too tight at 90, and with the
+climb budget on the same line it changed size every few seconds in a stage.
+The payload corrects the clock and sets both lines for the refresh: at 120 fps
+the size drops when a frame passes 8.3 ms and climbs back once the next size,
+predicted the game's own way, has fitted that same 8.3 ms for two seconds
+(11.0 ms at 90, 16.5 at the game's own 60, where its uncorrected clock had it
+shrinking the picture at half its real budget; neither is measured).
+The four sizes are also evenly spaced, unlike the game's: 2400, 2136, 1864 and
+1600 at 2400 (the game's were 2400, 2000, 1664 and 1360), each with the same
+drop line, and a stage may go down to the smallest where the size above still
+passes the line; the game allowed one size below its own.
+`/data/astrobotvr2/steps.txt` saying `fine` gives 2400, 2200, 2000 and 1800
+instead (closer steps, but less room in the heaviest scenes), `game` the game's
+sizes. A load,
+whose frames draw nothing, no longer counts towards a climb. Measured at 2400
+over a recorded 13.5 minutes of play with LOD 2: 2000 or more 55 % of the time
+and 1800 the rest (the busy stages), about as many pixels as a steady 1995,
+with 0.08 % of refreshes repeated; the changes, about 26 a minute there, didn't
+show in the headset. The game's own rules at 2000 gave about a steady 1900 with
+0.07 %. `/data/astrobotvr2/budget.txt` sets the drop and climb lines in
+milliseconds, the climb's optimism and its wait in the game's updates (two a
+frame), `8.3 8.3 0.9 120` being the default, or says `off` for the game's own
+rules; `gpuclock.txt` the GPU clock in MHz. The log names each change with the
+game's own GPU times, and every 10 s the frames at each size;
+`notifysize.txt` saying `1` also shows a PS5 notification at each change. This pairs with `lod.txt` and `shadows.txt` below: the
+game then pays for the detail with its scene size where a scene needs it.
+
+## Shadows and detail
 
 The game's scene files (`data/multi_platformer/spx`) set how sharp the sun's
-shadows are and when models change to their simpler forms. With any of these
-files, the payload gives the game copies of its scene files with those values
-changed (the game's own files are not touched). They are read when the game
-starts.
+shadows are and when models change to their simpler forms. The payload gives
+the game copies of its scene files with those values changed (the game's own
+files are not touched): the detail distances doubled by default, the shadows
+only with the files below. They are read when the game starts.
 
 - `/data/astrobotvr2/shadows.txt`: `4096` (or `3072`) for sharper sun
   shadows, the ones platforms and objects cast; the game uses 2048. The game
@@ -263,10 +312,12 @@ starts.
   less is sharper close to you: 6 with 4096 is about three times as sharp as
   the game's, but shadows end 6 m away.
 - `/data/astrobotvr2/lod.txt`: a factor for the distances at which models
-  change to their simpler forms (15, 20 and 25 m for the headset; 0.1 to 4,
-  for example `2` for 30, 40 and 50 m). Subtle too: the levels are compact,
-  and a model 20 m away is small in the headset. (A value below 1, like `0.1`,
-  makes it easy to see: models turn simple a few metres away.)
+  change to their simpler forms (the game's are 15, 20 and 25 m for the
+  headset; 0.1 to 4). Without the file it is `2`: 30, 40 and 50 m, which cost
+  no measurable GPU time at 2400. `1` keeps the game's own. Subtle too: the
+  levels are compact, and a model 20 m away is small in the headset. (A value
+  below 1, like `0.1`, makes it easy to see: models turn simple a few metres
+  away.)
 
 ## Picture
 
@@ -294,15 +345,27 @@ more.
 
 On the DualSense, the triggers work the touchpad, as AstroQuest does: pulling
 the right trigger presses it (the water cannon, the machine gun), and the left
-trigger pulls a finger back on it (the catapult at the end of a level): let it
-go quickly to fire, ease it back to let the catapult down. The touchpad itself
-keeps working. The triggers push back too: the left one stiffens as you pull
-it, like the catapult's band, and the right one resists where it starts to fire
-and shakes with the game's rumble while it does. Both are read when the game
-starts:
+trigger follows the gadget in hand: with the catapult at the end of a level it
+pulls a finger back on the pad (let it go quickly to fire, ease it back to let
+the catapult down); with the hook or the throwing stars it swipes forward,
+once a pull, the swipe R1 makes. The touchpad itself keeps working. The
+triggers push back too, following the gadget, as PS5 games do: with the
+catapult the left one stiffens as you pull it, like the band; with the water
+cannon, the machine gun and the hoover the right one resists where it starts
+to fire and shakes with the game's rumble while it does; the bazooka's shot
+has a hard stop; the hook and the stars resist lightly on the left, the light
+on the right; with no gadget, or until the gadget is known, both are free
+(where the gadget can't be known, the payload sent after the game started or
+a build of the game other than the stock one, the left stiffens and the right
+resists, whatever is in hand). Two
+settings are read when the game starts:
 
 - `/data/astrobotvr2/triggerpad.txt`: `0` keeps the triggers off the touchpad
   (they then get a light resistance only).
+- `/data/astrobotvr2/headbuzz.txt`: the PS VR2 headset's motor, which buzzes on what happens
+  to the player's head in the game (damage, something on the visor, the head in a wall, rain,
+  shaking a splat off, a headbutt). `0` or `off` leaves it alone; a number 1 to 25 is a test:
+  three pulses up to that level each time the headset is put on, and the head's fields logged.
 - `/data/astrobotvr2/triggers.txt`: `0` leaves the triggers alone.
 
 ## How it works
@@ -329,6 +392,7 @@ The long version is in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 - idlesauce, for [ps5-self-pager](https://github.com/idlesauce/ps5-self-pager).
 - js, for the 13.42 firmware files.
 - damimimi and marrinerwolverine, for the 13.40 and 9.60 firmware files, my2centsurwelc for 12.60's, PRINC3 ALI for 7.40's, and H1Vltg3, Charley and Dark for 12.70's.
+- Vince559 and fwadfthy, for the 12.02 and 13.00 hand tracking files (through Ghost VR).
 - sagacity and Vince559, for the 12.00 and 12.02 firmware files.
 - starman, GametimeUK and PerfectKiki, for the 10.01 and 10.20 hand tracking files.
 - AMD, for [FidelityFX CAS](https://github.com/GPUOpen-Effects/FidelityFX-CAS)

@@ -25,7 +25,7 @@ int gen1_upload_shader(void) {
     return 0;
   if (!g_gcn.dwords || g_gcn.dwords > GCN_MAX_DWORDS)
     return -1;
-  u32 *m = vr2_dalloc(g_gcn.dwords * 4 + 0x100, 0x10000);
+  u32 *m = vr2_dalloc_pref(g_gcn.dwords * 4 + 0x100, 0x10000, "the reprojection's GCN shader");
   if (!m)
     return -1;
   memcpy(m, g_gcn.code, g_gcn.dwords * 4);
@@ -191,16 +191,25 @@ static volatile u64 g_q_arg;
  * (vr2.c) knows from it, within 0.25 ms of a flip, whether a frame it passed was in time. */
 static volatile u32 g_built_n;
 static volatile u64 g_built_arg;
+#ifndef RELEASE
+static volatile u64 g_built_us; /* the `hv:` trace: when the newest was built */
+#endif
 static volatile u64 g_flip_arg; /* Hmd2's flip (set_flip, below) */
 u32 gen1_last_built(u32 *frame) {
   u32 n = g_built_n;
   *frame = (u32)g_built_arg;
   return n;
 }
+#ifndef RELEASE
+u64 gen1_last_built_at(void) { return g_built_us; }
+#endif
 
 static int submit_f5(u32 q, const struct cb_desc *c, u64 arg) {
   convert(&c->addr, &c->dwords, 1);
   g_built_arg = g_flip_arg;
+#ifndef RELEASE
+  g_built_us = sceKernelGetProcessTime();
+#endif
   __atomic_fetch_add(&g_built_n, 1, __ATOMIC_RELEASE);
   if (!g_q_ready) {
     g_q = q, g_q_arg = arg, g_q_flags = c->flags;

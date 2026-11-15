@@ -136,6 +136,22 @@ wrapper, so the game's own view of the system doesn't change:
   service's memory while the game runs, and puts the original bytes back when
   the game closes or the payload exits.
 
+**Where PS VR2's buffers live.** A PS4 game's direct-memory container on PS5
+holds 512 MB more than the size the game is told: the segment the kernel sets
+up for SISR, at physical offsets `0x4000000000` plus the game's size, which
+nothing allocates. The agent takes 160 MB at its top (`vr2_reserve_init`,
+`agent/vr2.c`) and puts the reprojection's work and the headset's display
+buffers, the head tracker's work, the reprojection shader and the TV mirror's
+buffers there (153 MB), so the game keeps its whole range for its own pools and
+heap; the rest of the segment serves a block the game is refused in its own
+range (`h_sceKernelAllocateDirectMemory`, `agent/hooks.c`: the retry keeps the
+block's type and alignment), which is what lets the eyes grow to 2400x2560.
+Hand tracking's work and pool stay in the game's range on purpose: in that
+segment the game stopped inside the hand library's start. The arrangement is
+Ghost VR's (theghostonline, GPL-3.0-or-later), ported through SummerLessonVR2.
+The log's `reserve:` and `dmem:` lines say what went where, what the game
+holds, and what it was refused.
+
 ## 5. The GPU: running PS5 GPU work in a PS4 context
 
 This is most of the work (`agent/gen1.c`). The game's GPU context is
@@ -242,7 +258,11 @@ its two eye textures (the game renders into three fixed pairs, registered
 once as the VR port's buffers), the pose it was rendered for, its field of
 view and the part of the texture it covers (all of it: the game draws its
 scene at a size that follows the GPU load, then copies it into the 1440x1536
-eye pictures). Hmd2 reprojects it to the latest head pose: at 120 and 90 fps
+eye pictures; that size is the game's variable resolution, which steps by its
+own GPU times, and on a PS5 those read about double, GPU ticks counted at the
+PS4's 800 MHz, so the payload corrects its clock and sets its step-down and
+step-up budgets for the refresh, `budget.txt` in the README, and the agent
+logs each change of size with the game's own GPU times). Hmd2 reprojects it to the latest head pose: at 120 and 90 fps
 each frame once, at the game's own 60 (`framerate.txt` saying `60`) each
 frame twice.
 
@@ -286,7 +306,7 @@ and each is changed in `hooks.c`:
   scenes. The agent hooks the timer call (`sceKernelAddHRTimerEvent`) and gives
   the delay itself: 300 us until the first fire after a submit, and for the
   arm after that first fire the delay that has the frame done 1.5 ms before
-  the first refresh it can make, from the longest GPU time of its last 16 frames
+  the first refresh it can make, from the longest GPU time of its last 4 frames
   (first command buffer to GPU-done event) and the time the frame in flight has
   taken so far; about five arms a frame in all. Busy scenes start at once;
   light scenes start late enough that no frame is done early, which would be
@@ -295,6 +315,14 @@ and each is changed in `hooks.c`:
   the same GPU and CPU load; with the same four minutes of play replayed on the
   console, 0 frames shown twice or never over 21,580 refreshes in a busy stage.
   `frametimer.txt` saying `0` keeps the game's own timer.
+- *Only while the headset flips.* The timer above and the wakes below run only
+  while Hmd2 has flipped in the last 50 ms (it flips every refresh, the frame it
+  has again when the game is late, so a stall in the game doesn't stop it).
+  Before its first flip the timer has nothing to aim at: every arm got the
+  300 us floor, every GPU-done event woke the next frame, and the game ran
+  unpaced while the PS VR2 libraries loaded (about 200 fps here, ~1300 on a
+  PS5 Pro, where the system ended it: issue #23). Until then, and if its flips
+  stop, the game keeps its own timer on the 120 Hz clock: 60 fps.
 - *The wakes.* The game hands a finished frame over only when woken by a
   refresh event, and needs two wakes after a refresh to do it (the first sees
   the frame shown). It gets one wake right after each flip, in its next wait,
