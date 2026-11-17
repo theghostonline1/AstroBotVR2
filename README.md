@@ -93,6 +93,22 @@ second. So if the game was started with the headset off, it still lines up
 once you're wearing it. On the "fit roughly inside the silhouette" screen, sit
 still facing forward; if it doesn't go on by itself, hold OPTIONS.
 
+## DualSense (optional)
+
+The controller you see in the game can be a DualSense instead of the
+DualShock 4: in the intro, the hub and the levels, the calibration screen and
+the tutorial videos. Every button, stick and the touchpad still move with
+yours.
+
+1. Download `AstroBotVR2-DualSense.zip` from the release and unzip it into
+   `/data/astrobotvr2/mods/` on the console, so you end up with
+   `/data/astrobotvr2/mods/dualsense/data/...`.
+2. Start the game as usual. It loads the DualSense on its own.
+
+To go back to the DualShock 4, put a file `/data/astrobotvr2/dualsense.txt`
+with `0` in it (or delete the `dualsense` folder). Known for now: the face
+buttons can look slightly pressed in the hub and in levels.
+
 ## Controls
 
 On top of the game's own controls (OPTIONS works as it did on a PS4 with
@@ -331,6 +347,10 @@ The long version is in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 - damimimi and marrinerwolverine, for the 13.40 and 9.60 firmware files, my2centsurwelc for 12.60's, PRINC3 ALI for 7.40's, and H1Vltg3, Charley and Dark for 12.70's.
 - sagacity and Vince559, for the 12.00 and 12.02 firmware files.
 - starman, GametimeUK and PerfectKiki, for the 10.01 and 10.20 hand tracking files.
+- The DualSense model is made from "[Playstation 5 Dualsense](https://sketchfab.com/models/878c1f882808477ab81c2fe86d5a3936)"
+  by AHarmlessPotato and its part-split version
+  "[DualSense](https://sketchfab.com/models/42a8cf0910324e93a7e3debeb19ce293)" by johnwilliam
+  ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), changed into the game's own controller parts.
 - AMD, for [FidelityFX CAS](https://github.com/GPUOpen-Effects/FidelityFX-CAS)
   (MIT licence), and Timothy Lottes, for FXAA: the sharpening and edge
   smoothing are written after them.

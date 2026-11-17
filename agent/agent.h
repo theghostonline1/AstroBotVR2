@@ -77,7 +77,8 @@ struct agent_header {
   u32 refresh_hz; /* written by the injector: the headset's refresh rate, 90 or 0 for 120 (and
                    * by vr2.c, 0 with frame_pace 2, where PS VR2 refuses its 90 Hz mode) */
   u32 scenes;     /* written by the injector: 1 = its copies of the scene files are in
-                   * /astrobotvr2/spx (shadows.txt, lod.txt) */
+                   * /astrobotvr2/spx (shadows.txt, lod.txt); 2 = the DualSense models are in
+                   * /astrobotvr2/mods (dualsense.txt) */
   u32 pads; /* written by the injector: the DualSense's triggers (pads.c: triggers.txt,
              * triggerpad.txt) and 32 = hand tracking off (hand.c: hands.txt) */
 };

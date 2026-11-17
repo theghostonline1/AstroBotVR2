@@ -1765,6 +1765,7 @@ static const struct {
     {4096, 1, {0x1000, 0xc00, 0x36393034, 0x32373033}}, /* "4096" "3072" */
 };
 static int g_spx_mounted; /* the libraries' mount is kept for the copies */
+static uint32_t g_scene_flags; /* the agent header's scenes: 1 scene copies, 2 DualSense models */
 static unsigned g_spx_files, g_spx_changed;
 
 static double clampd(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -1934,8 +1935,7 @@ static uint64_t patch_scenes(pid_t pid) {
     return 0;
   }
   g_spx_mounted = 1;
-  uint32_t on = 1;
-  kernel_proc_copyin(pid, &on, g_base + g_hdroff + offsetof(struct a_header, scenes), 4);
+  g_scene_flags |= 1;
   say("scenes: shadow maps %s%u, shadows reaching %.1f m (the game's 10), the first three detail "
       "distances x%.2f: %u values in %u files, opened from /astrobotvr2/spx (%lds)",
       list >= 0 ? "a step up, the headset's 2048 -> " : "the game's, ",
@@ -1945,6 +1945,49 @@ static uint64_t patch_scenes(pid_t pid) {
     return 0;
   uint64_t size = k_shadow_lists[list].size;
   return k_shadow_lists[list].maps * (size * size - 2048 * 2048) * 4;
+}
+
+/* ---- the DualSense (dualsense.txt) ----
+ * The game's controller is a DualShock 4 model it builds from its own files (the in-level
+ * controller data/multi_platformer/gfx/mup_controller.jxm and its gadget and mini forms, the
+ * menus' and calibration's data/dualshock4/gfx/ds4_*.jxm parts). OUT_DIR/mods/dualsense holds
+ * the same files with a DualSense in them, node for node: every joint the game moves (sticks,
+ * buttons, D-pad, touchpad lid, light bar) moves the DualSense's part. They're copied to where the
+ * libraries are mounted (OUT_DIR/libs/mods, /astrobotvr2/mods in the game's sandbox) and the
+ * agent opens those copies in place of the game's files (hooks.c mod_copy). dualsense.txt
+ * saying 0 keeps the DualShock 4. */
+#define MODS_SRC OUT_DIR "/mods/dualsense"
+#define MODS_OUT OUT_DIR "/libs/mods"
+
+static void patch_mods(void) {
+  char c = '1';
+  FILE *f = fopen(OUT_DIR "/dualsense.txt", "r");
+  if (f) {
+    int ch = fgetc(f);
+    c = ch == EOF ? '1' : (char)ch;
+    fclose(f);
+  }
+  struct stat st;
+  if (stat(MODS_SRC, &st) != 0 || !S_ISDIR(st.st_mode))
+    return;
+  if (c == '0') {
+    say("dualsense: off (dualsense.txt): the game's DualShock 4");
+    return;
+  }
+  time_t t0 = time(NULL);
+  unsigned before = g_spx_files;
+  if (spx_copy(MODS_SRC, MODS_OUT, 1.0, 0, 1.0, 0) != 0) {
+    say("dualsense: copying the models failed: the game's DualShock 4");
+    return;
+  }
+  if (mount_libs() != 0) {
+    say("dualsense: the game's DualShock 4 (no mount)");
+    return;
+  }
+  g_spx_mounted = 1;
+  g_scene_flags |= 2;
+  say("dualsense: %u files, opened from /astrobotvr2/mods (%lds)", g_spx_files - before,
+      (long)(time(NULL) - t0));
 }
 
 /* the game is gone (or never got the agent): the libraries' mount goes with it */
@@ -2050,7 +2093,12 @@ static int inject(pid_t pid) {
       if (er == -3)
         return -1;
       if (er == 0) {
+        g_scene_flags = 0;
         uint64_t shadows = patch_scenes(pid); /* before the game reads a scene's settings */
+        patch_mods();                         /* before it loads a controller model */
+        if (g_scene_flags)
+          kernel_proc_copyin(pid, &g_scene_flags,
+                             g_base + g_hdroff + offsetof(struct a_header, scenes), 4);
         patch_resolution(pid, shadows);       /* before the game makes a render target */
         patch_frame_rate(pid);
         patch_aniso(pid);

@@ -1398,9 +1398,20 @@ static s32 h_sceAvPlayerPostInit(void *h, const void *data) {
   return rc;
 }
 
+static const char *mod_copy(const char *path, char *buf, u32 size);
+
+/* With the DualSense (scenes bit 2) the tutorial videos have DualSense copies under
+ * /astrobotvr2/mods/data/common/video/prompt: AvPlayer opens those (mod_copy) */
 static s32 h_sceAvPlayerAddSource(void *h, const char *path) {
-  s32 rc = CALL_ORIG(s32(*)(void *, const char *), sceAvPlayerAddSource, h, path);
-  LOG("avplayer: %p AddSource(%s) -> 0x%x", h, path ? path : "(null)", rc);
+  char buf[192];
+  const char *use = path;
+  if (path && (astro_hdr.scenes & 2)) {
+    const char *m = mod_copy(path, buf, sizeof buf);
+    if (m)
+      use = m;
+  }
+  s32 rc = CALL_ORIG(s32(*)(void *, const char *), sceAvPlayerAddSource, h, use);
+  LOG("avplayer: %p AddSource(%s) -> 0x%x", h, use ? use : "(null)", rc);
   return rc;
 }
 
@@ -1469,10 +1480,51 @@ PASS(sceSocialScreenCloseSeparateMode, 1)
  * given lasts: one of a ring of them, each kept until 32 more have been made. */
 #define SPX_IN "multi_platformer/spx/"
 
+/* With the DualSense model (dualsense.txt, payload patch_mods) the payload has made the game's
+ * controller models over, as the game's own files with a DualSense in them, under
+ * /astrobotvr2/mods/data/... Any of the game's data/... files with a copy there opens the copy. */
+static const char *mod_copy(const char *path, char *buf, u32 size) {
+  const char *d = 0;
+  for (const char *p = path; *p && !d; p++)
+    if ((p == path || p[-1] == '/') && p[0] == 'd' && p[1] == 'a' && p[2] == 't' && p[3] == 'a' &&
+        p[4] == '/')
+      d = p;
+  if (!d)
+    return 0;
+  /* which controller models a scene loads (the DualShock 4 is in several sets) */
+  u32 len = 0;
+  while (d[len])
+    len++;
+  int jxm = len > 4 && d[len - 4] == '.' && d[len - 3] == 'j' && d[len - 2] == 'x' && d[len - 1] == 'm';
+  for (const char *p = d; jxm && *p; p++)
+    if ((p[0] == 'd' && p[1] == 's' && p[2] == '4') ||
+        (p[0] == 'c' && p[1] == 'o' && p[2] == 'n' && p[3] == 't' && p[4] == 'r' && p[5] == 'o' &&
+         p[6] == 'l' && p[7] == 'l' && p[8] == 'e' && p[9] == 'r')) {
+      static u32 seen;
+      LOG_FIRST(seen, 64, "mods: the game opens %s", path);
+      break;
+    }
+  agent_snprintf(buf, size, "/astrobotvr2/mods/%s", d);
+  u8 st[256];
+  if (sceKernelStat(buf, st) != 0)
+    return 0;
+  static u32 n;
+  LOG_FIRST(n, 24, "mods: %s -> %s", path, buf);
+  return buf;
+}
+
 static const char *scene_copy(const char *path) {
   static char ring[32][192];
   static u32 next;
   if (!astro_hdr.scenes || !path)
+    return path;
+  if (astro_hdr.scenes & 2) {
+    char *buf = ring[__atomic_fetch_add(&next, 1, __ATOMIC_RELAXED) % 32];
+    const char *m = mod_copy(path, buf, sizeof ring[0]);
+    if (m)
+      return m;
+  }
+  if (!(astro_hdr.scenes & 1))
     return path;
   for (const char *p = path; *p; p++) {
     const char *a = p, *b = SPX_IN;

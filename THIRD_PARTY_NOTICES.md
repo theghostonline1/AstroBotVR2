@@ -35,3 +35,12 @@ opcode numbers only.
 No part of Astro Bot Rescue Mission or of the PS5 system software is included.
 The PS VR2 libraries and the reprojection shader are built on your console,
 from your console's own firmware, the first time the payload runs.
+
+## The DualSense (AstroBotVR2-DualSense.zip)
+
+The DualSense models are made from "Playstation 5 Dualsense" by AHarmlessPotato
+(https://sketchfab.com/models/878c1f882808477ab81c2fe86d5a3936) and "DualSense" by
+johnwilliam (https://sketchfab.com/models/42a8cf0910324e93a7e3debeb19ce293), both under
+CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changes: split into the game's
+controller parts, re-meshed, recoloured and placed on the game's joints; the tutorial videos
+are the game's own with the controller in them redrawn as the DualSense.
