@@ -2448,6 +2448,52 @@ static void patch_view_fix(pid_t pid) {
   say("water decals: drawn over each eye's whole view (not the centre view's)");
 }
 
+/* ---- particles in both eyes ----
+ * Sprite particles (fire, smoke, the dust of a landing: 4-3 and 5-1 reported, sprites in most
+ * stages) vanished toward the nose in each eye. Every shader gets a per-view block (PerStageView,
+ * filled at 0xfbda80 and copied to the GPU at 0xfbec83) whose ProjNormalizedTopBottomLeftRight
+ * (+0x170) holds each eye's sides the wrong way round: the left eye (x -0.034) has left -0.947,
+ * right 1.842, where its view (its matrices, which draw the scene right) is -1.842 / 0.947. The
+ * particles' shader drops sprites beyond those, so the narrow 0.947 cut the nose side. (A real
+ * PS VR is near symmetric, 1.207 out and 1.181 in, which hid it.) At 0xfbeb72 the four are
+ * gathered from the view's record (r14 = the record + 0x80): top +0x9c, bottom +0x98, left +0x90,
+ * right +0x94, then divided by near (+0x80) and stored at 0xfbebd5. Gathered instead as top,
+ * bottom, -right, -left: the eyes are built from the same out/in tangents, so each one's
+ * mirrored sides are its own. Every view this fill makes is mirrored; the centre view (0) and
+ * view 3 seen in 4-3 are symmetric, so they don't change. The same 50 bytes; the store at
+ * 0xfbeb9c, which the one after the divide overwrites, is dropped. The sign mask is the game's
+ * own (0x12a43b0, four 0x80000000, what 0xfbeb44 negates with). Every shader that reads these
+ * values gets them right too, not only the particles' culling.
+ * 2026-11-16: the same mirror made at the block's copy (a switch build) brought fire and dust
+ * back in 4-3; this patch itself is still to be seen on the console. */
+static const struct code_change k_particle_changes[] = {
+    /* vmovss xmm1, [r14+0x94]; vinsertps xmm1, xmm1, [r14+0x90], 0x10;
+     * vxorps xmm1, xmm1, [rip+0x2e5823] (0x12a43b0); vmovss xmm0, [r14+0x9c];
+     * vinsertps xmm0, xmm0, [r14+0x98], 0x10; vmovlhps xmm0, xmm0, xmm1 (50 bytes; the last
+     * entry's 6 bytes after them are the stock vbroadcastss at 0xfbeba4) */
+    {0xfbeb72, 0x011c2584107a81c4ull, 0x0000948e107ac1c4ull},
+    {0xfbeb7a, 0x2584217983c40000ull, 0x00908e2171c3c400ull},
+    {0xfbeb82, 0x79c3c41000000118ull, 0x230d57f0c5100000ull},
+    {0xfbeb8a, 0xc420000000908621ull, 0x86107ac1c4002e58ull},
+    {0xfbeb92, 0x0001142584217983ull, 0x2179c3c40000009cull},
+    {0xfbeb9a, 0x01708311f8c53000ull, 0xf8c5100000009886ull},
+    {0xfbeba2, 0x808e1879c2c40000ull, 0x808e1879c2c4c116ull},
+};
+#define PARTICLE_NCHANGES (sizeof k_particle_changes / sizeof k_particle_changes[0])
+static void patch_particles(pid_t pid) {
+  uint64_t base = eboot_mapbase(pid), held;
+  if (!base)
+    return;
+  /* all or none: a part would run half the old instructions, half the new */
+  unsigned bad = patch_code(pid, base, k_particle_changes, PARTICLE_NCHANGES, &held);
+  if (bad < PARTICLE_NCHANGES) {
+    say("particles: 0x%x holds 0x%lx, not the stock build's: left alone",
+        k_particle_changes[bad].at, (unsigned long)held);
+    return;
+  }
+  say("particles: each eye's own view extents (were the other eye's)");
+}
+
 static void patch_frame_rate(pid_t pid) {
   char line[32] = {0};
   int fps = FPS_DEFAULT;
@@ -2825,6 +2871,7 @@ static int inject(pid_t pid) {
         patch_resolution(pid, shadows);       /* before the game makes a render target */
         patch_frame_rate(pid);
         patch_view_fix(pid);
+        patch_particles(pid);
         patch_aniso(pid);
         patch_gadget(pid);
         patch_head(pid);
