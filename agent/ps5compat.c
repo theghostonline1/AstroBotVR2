@@ -288,6 +288,16 @@ void ps5compat_install(const int h[NLIBS]) {
   }
 }
 
+/* Before 12.00, libSceVrTracker2's IB0qcDVu8vU tells VrHand whether the Sense controllers are in use, from
+ * the time since each was last touched. With none registered (a DualShock 4 game) those times stay 0 and it
+ * answers 1 for good, so VrHand never starts the cameras: hand state 1, no GPU work (Astro Bot on 10.01 and
+ * 10.20). 12.x and 13.x give another value there, and their hand tracking works with it as it is. */
+static int sense_not_in_use(u32 *state) {
+  if (state)
+    *state = 0;
+  return 0;
+}
+
 /* libSceVrHand (hand.c): its threads are PS5-side, its messages go to the log, it gets an SDK
  * version and the foreground status as the others do. */
 void ps5compat_install_hand(int h) {
@@ -306,4 +316,8 @@ void ps5compat_install_hand(int h) {
   vr2_override(h, NID_sceKernelMprotect, (void *)hand_mprotect);
   vr2_override(h, NID_sceAgcToolkitA, (void *)hand_tk_a);
   vr2_override(h, NID_sceAgcToolkitB, (void *)hand_tk_b);
+  const struct astro_firmware *fw = astro_firmware(astro_hdr.firmware);
+  if (fw && fw->version < 0x1200)
+    LOG("hand: the Sense controllers count as not in use (%d slots)",
+        vr2_override(h, "IB0qcDVu8vU", (void *)sense_not_in_use));
 }

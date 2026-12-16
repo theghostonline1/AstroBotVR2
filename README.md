@@ -49,7 +49,7 @@ Known limits:
   supported yet. If you start one, a notification tells you which copy it
   found.
 - Firmware **13.60, 13.20, 12.40, 11.60, 11.40, 9.00, 7.61 and 5.50**, plus
-  **13.42, 13.40, 13.00, 12.70, 12.60, 12.20, 12.02, 12.00, 10.60, 10.20, 10.01, 9.60, 8.40 and 7.40** (not tested on a console yet).
+  **13.42, 13.40, 13.00, 12.70, 12.60, 12.20, 12.02, 12.00, 11.00, 10.60, 10.20, 10.01, 9.60, 9.40, 9.05, 8.60, 8.40, 7.40 and 7.20** (not tested on a console yet).
   [docs/FIRMWARE-11.60.md](docs/FIRMWARE-11.60.md)
   has what each one needs. Firmware from before PS VR2 came out (like 4.03) doesn't have the
   PS VR2 parts of the system at all, so it can't work there.
@@ -58,8 +58,8 @@ Known limits:
   With one hand the PS VR2 loses track of it most of the time, so the
   controller goes back to its fixed spot in front of you. You can move that
   spot (see Controls).
-- Hand tracking is on firmware **13.60**, **13.42**, **13.40**, **13.20**, **12.70**, **12.60**, **12.40**, **12.00**, **10.20** and
-  **10.01** only for now (13.42, 13.40, 13.20, 12.70, 12.60, 12.00, 10.20 and 10.01 not tested on a console yet). On other
+- Hand tracking is on firmware **13.60, 13.42, 13.40, 13.20, 13.00, 12.70, 12.60, 12.40, 12.02, 12.00, 11.40, 11.00, 10.20,
+  10.01, 9.60, 9.40, 9.05 and 9.00** only for now (tested on a console on 13.60 and 12.40 so far). On other
   firmware the controller stays at its fixed spot and only its rotation is
   live, like before. Each firmware needs one file to get it, see below.
 - When the game shows its pause menu, the TV shows the headset view rather
@@ -67,7 +67,7 @@ Known limits:
 
 ## Requirements
 
-- A PS5 on firmware 13.60, 13.42, 13.40, 13.20, 13.00, 12.70, 12.60, 12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 10.60, 10.20, 10.01, 9.60, 9.00, 8.40, 7.61, 7.40 or 5.50, jailbroken, with kstuff (the payload loads
+- A PS5 on firmware 13.60, 13.42, 13.40, 13.20, 13.00, 12.70, 12.60, 12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 11.00, 10.60, 10.20, 10.01, 9.60, 9.40, 9.05, 9.00, 8.60, 8.40, 7.61, 7.40, 7.20 or 5.50, jailbroken, with kstuff (the payload loads
   fake-signed system libraries into the game) and an ELF payload loader
   (Payload Manager, etaHEN or elfldr on port 9021)
 - Astro Bot Rescue Mission, CUSA12392 v1.00, installed
@@ -346,6 +346,7 @@ The long version is in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 - js, for the 13.42 firmware files.
 - damimimi and marrinerwolverine, for the 13.40 and 9.60 firmware files, my2centsurwelc for 12.60's, PRINC3 ALI for 7.40's, and H1Vltg3, Charley and Dark for 12.70's.
 - sagacity and Vince559, for the 12.00 and 12.02 firmware files.
+- Vincenzo, Slim Jack, ivmreg, salshaikh and Cosmo099, for the 7.20, 8.60, 9.05, 9.40 and 11.00 firmware files.
 - starman, GametimeUK and PerfectKiki, for the 10.01 and 10.20 hand tracking files.
 - The DualSense model is made from "[Playstation 5 Dualsense](https://sketchfab.com/models/878c1f882808477ab81c2fe86d5a3936)"
   by AHarmlessPotato and its part-split version

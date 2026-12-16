@@ -35,7 +35,8 @@
  *    names the first one that never finishes. */
 #define HAND_PROBE 0
 
-#define HAND_WORK 0x3c00000u /* 60 MB, the library's minimum */
+static u32 g_work = 0x3c00000u; /* the library's minimum: 60 MB, 80 MB for 9.x's build (hand_work) */
+#define HAND_WORK g_work
 #define HAND_RESULT 0xdb8
 #define HAND_PIPE 5  /* PS5VR's; VrHand's queue id is 0x20 + 8 * pipe + queue = 0x48 */
 #define HAND_QUEUE 0 /* (Hmd2 has 0x28; a stuck queue of VrHand's own leaves the headset alone) */
@@ -741,6 +742,8 @@ static void *hand_thread(void *arg) {
     LOG("hand: hand tracking is off (hands.txt); the controller stays at its place");
     return 0;
   }
+  if (fw->hand_work)
+    g_work = fw->hand_work;
   if (load_lib() != 0 || start() != 0) {
     LOG("hand: no hand tracking; the controller stays at its place");
     return 0;
