@@ -330,6 +330,31 @@ static inline const struct astro_firmware *astro_firmware(unsigned version) {
       .av_record = 1,
     },
     {
+      /* From astrobot's dumps (Ghost-VR issue 3, TGOVR's own dump mode). Every VR library has 10.20's code
+       * byte for byte, and the AV service 10.20's instruction for instruction (179272 compared: only
+       * rip-relative data addresses moved), so every offset and both AV sites are 10.20's. */
+      .version = 0x1040, .name = "10.40",
+      .libs = {
+        {"libSceAgcDriver",174096,"107f22000c368b7a4f7236b62ef0ba06fcad6d3a7916868e86ef0671cf4de90e"},
+        {"libSceAgc",366584,"5db269809b628ada9978713327285162e84db8ba362bda5c255fff8b9ef62044"},
+        {"libSceHmd2",1870744,"41568164f7b1a6ea1b51c6c83537f4d8968c3eca2e6ef57f074dc4c758b914de"},
+        {"libSceVrTracker2",1378332,"0014c4c200b109b6089645922158455688bb6f617f181dc44406db265c570319"},
+        {"libSceVideoOut",244500,"3e2943e9be6d8fc73360e413d1711256d26a7f6d7f806cf03060dbee2f8731fe"},
+      },
+      /* 10.20's build with its data moved (311890 instructions compared) */
+      .hand = {"libSceVrHand",2596788,"9fbc592b1addd2537812518b67a6859fff331b1e82283086b3051de5266a1deb"},
+      .hmd_sdk_plt = 0x112fe0, .hmd_shader_va = 0x190f00,
+      .hmd_sdk_orig = {0xff,0x25,0xda,0x73,0x07,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x358c4, .vo_lookup = 0x10450, .vo_release = 0x10410,
+      .vo_flags = {0x30018,0x3001c,0x30078,0x30078,0x30078},
+      .av = {
+        {0x417532,2,{0x74,0x2e},{0xeb,0x2e}},
+        {0x431b98,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
+      },
+      .av_record = 1,
+    },
+    {
       /* From Micael Azevedo's dumps. Same layout as 10.01 and 10.20 (every offset and both AV
        * sites checked); only the library builds differ. */
       .version = 0x1060, .name = "10.60",
